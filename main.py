@@ -1,6 +1,3 @@
-Here is the complete `main.py` ready to pair with your all-in-one `Dockerfile` (`gunicorn ... main:app` on port `8000`).
-
-```python
 import subprocess
 import time
 import json
