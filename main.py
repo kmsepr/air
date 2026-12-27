@@ -2,6 +2,7 @@ import subprocess
 import time
 import json
 import urllib.request
+import urllib.parse
 import threading
 import re
 import os
@@ -10,6 +11,7 @@ import uuid
 import hashlib
 from flask import Flask, Response, render_template_string, url_for, send_from_directory, jsonify
 
+# Mock subprocess fallback if required
 if __name__ != "__main__":
     class MockProcess:
         def __init__(self): pass
@@ -29,12 +31,16 @@ if __name__ != "__main__":
 
 app = Flask(__name__)
 
+# Server-side storage & Koyeb safety limits
 RECORDINGS_DIR = "/tmp/radio_recordings"
+ICONS_DIR = "/tmp/radio_icons"
 os.makedirs(RECORDINGS_DIR, exist_ok=True)
+os.makedirs(ICONS_DIR, exist_ok=True)
+
 MAX_RECORD_BYTES = 50 * 1024 * 1024
 MAX_FILE_AGE_SECONDS = 3600 * 2
-MAX_CONCURRENT_STREAMS = int(os.environ.get("MAX_CONCURRENT_STREAMS", "3"))
-MAX_CONCURRENT_VID_STREAMS = int(os.environ.get("MAX_CONCURRENT_VID_STREAMS", "1"))
+MAX_CONCURRENT_STREAMS = int(os.environ.get("MAX_CONCURRENT_STREAMS", "6"))
+MAX_CONCURRENT_VID_STREAMS = int(os.environ.get("MAX_CONCURRENT_VID_STREAMS", "2"))
 
 stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_STREAMS)
 vid_stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_VID_STREAMS)
@@ -42,6 +48,8 @@ vid_stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_VID_STREAMS)
 active_recordings = {}
 recordings_lock = threading.Lock()
 sync_lock = threading.Lock()
+icon_fetch_lock = threading.Lock()
+icon_attempted = set()
 
 AIR_STATIONS = {}
 RADIO_STATIONS = {}
@@ -114,6 +122,53 @@ def make_icon_color(key: str) -> str:
     return ICON_COLORS[int(digest[:4], 16) % len(ICON_COLORS)]
 
 
+def icon_cache_path(station_id: str) -> str:
+    safe_id = re.sub(r'[^a-zA-Z0-9_-]+', '_', station_id)
+    return os.path.join(ICONS_DIR, f"{safe_id}.img")
+
+
+def download_icon_bytes(url: str, dest_path: str) -> bool:
+    if not url or not url.startswith(("http://", "https://")):
+        return False
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (AIR Radio Icon Fetcher)"}
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if resp.status == 200 and ("image" in ctype or url.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".ico"))):
+                data = resp.read(256 * 1024)
+                if data:
+                    with open(dest_path, "wb") as f:
+                        f.write(data)
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def fetch_station_icon_async(station_id: str, stream_url: str, meta_icon: str = ""):
+    dest = icon_cache_path(station_id)
+    if os.path.exists(dest) and os.path.getsize(dest) > 0:
+        return
+
+    with icon_fetch_lock:
+        if station_id in icon_attempted:
+            return
+        icon_attempted.add(station_id)
+
+    def worker():
+        if meta_icon and download_icon_bytes(meta_icon, dest):
+            return
+        parsed = urllib.parse.urlparse(stream_url or "")
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            favicon_url = f"{parsed.scheme}://{parsed.netloc}/favicon.ico"
+            download_icon_bytes(favicon_url, dest)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def cleanup_old_recordings():
     now_ts = time.time()
     try:
@@ -150,6 +205,14 @@ def sync_radio_stations():
         RADIO_STATIONS[st_id] = st_info["url"]
 
 
+def extract_meta_icon(item: dict) -> str:
+    for key in ("logo", "icon", "image", "thumb", "thumbnail", "artwork", "favicon"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
 def fetch_all_akashvani_stations():
     for url in GITHUB_JSON_URLS:
         try:
@@ -172,18 +235,24 @@ def fetch_all_akashvani_stations():
                                         "title": name,
                                         "url": stream,
                                         "state": infer_state(name, str(state)),
+                                        "icon_url": extract_meta_icon(item),
                                     })
                     elif isinstance(data, dict):
                         for k, v in data.items():
                             if isinstance(v, str):
                                 name = k.strip()
-                                extracted.append({"title": name, "url": v.strip(), "state": infer_state(name)})
+                                extracted.append({"title": name, "url": v.strip(), "state": infer_state(name), "icon_url": ""})
                             elif isinstance(v, dict):
                                 name = (v.get("channel_name") or v.get("name") or k).strip()
                                 stream = (v.get("stream_url") or v.get("url") or v.get("stream") or "").strip()
                                 state = v.get("state") or v.get("region") or ""
                                 if stream:
-                                    extracted.append({"title": name, "url": stream, "state": infer_state(name, str(state))})
+                                    extracted.append({
+                                        "title": name,
+                                        "url": stream,
+                                        "state": infer_state(name, str(state)),
+                                        "icon_url": extract_meta_icon(v),
+                                    })
                     return extracted
         except Exception as err:
             print(f"Note: Failed fetching from {url}: {err}")
@@ -207,6 +276,7 @@ def update_all_akashvani():
                 "title": item["title"],
                 "url": item["url"],
                 "state": item["state"],
+                "icon_url": item.get("icon_url", ""),
                 "icon_text": make_icon_text(item["title"]),
                 "icon_color": make_icon_color(item["state"] + item["title"]),
             }
@@ -230,7 +300,7 @@ def schedule_periodic_updates(interval_hours=12):
 schedule_periodic_updates(interval_hours=12)
 
 
-def generate_stream(url, stop_event=None):
+def generate_ffmpeg_stream(url, stop_event=None):
     def build_command(is_amagi):
         base = [
             "ffmpeg",
@@ -283,33 +353,40 @@ def generate_stream(url, stop_event=None):
                     pass
 
     is_amagi = "amagi.tv" in (url or "")
-    try:
-        retries = 0
-        while retries < 3:
-            if stop_event and stop_event.is_set():
-                break
-            got_data = False
-            try:
-                for chunk in run_ffmpeg(build_command(is_amagi)):
+    retries = 0
+    while retries < 3:
+        if stop_event and stop_event.is_set():
+            break
+        got_data = False
+        try:
+            for chunk in run_ffmpeg(build_command(is_amagi)):
+                if stop_event and stop_event.is_set():
+                    break
+                got_data = True
+                yield chunk
+            if not got_data and is_amagi:
+                for chunk in run_ffmpeg(build_command(False)):
                     if stop_event and stop_event.is_set():
                         break
                     got_data = True
                     yield chunk
-                if not got_data and is_amagi:
-                    for chunk in run_ffmpeg(build_command(False)):
-                        if stop_event and stop_event.is_set():
-                            break
-                        got_data = True
-                        yield chunk
-            except Exception as e:
-                print("FFmpeg error:", e)
-            if got_data:
-                retries = 0
-            else:
-                retries += 1
-            if stop_event and stop_event.is_set():
-                break
-            time.sleep(1)
+        except Exception as e:
+            print("FFmpeg error:", e)
+        if got_data:
+            retries = 0
+        else:
+            retries += 1
+        if stop_event and stop_event.is_set():
+            break
+        time.sleep(1)
+
+
+def generate_stream(url, stop_event=None):
+    if not stream_semaphore.acquire(timeout=5):
+        return
+    try:
+        for chunk in generate_ffmpeg_stream(url, stop_event=stop_event):
+            yield chunk
     finally:
         stream_semaphore.release()
 
@@ -325,13 +402,33 @@ def refresh_stations():
     return jsonify({"status": "refreshing", "stations": len(AIR_STATIONS)})
 
 
+@app.route("/icon/<station_name>")
+def station_icon(station_name):
+    st_info = AIR_STATIONS.get(station_name)
+    if not st_info:
+        return "", 404
+
+    dest = icon_cache_path(station_name)
+    if os.path.exists(dest) and os.path.getsize(dest) > 0:
+        return send_from_directory(ICONS_DIR, os.path.basename(dest), mimetype="image/*")
+
+    fetch_station_icon_async(station_name, st_info.get("url", ""), st_info.get("icon_url", ""))
+    color = st_info.get("icon_color", "#1b5e20")
+    text = st_info.get("icon_text", "AIR")
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
+        f'<circle cx="32" cy="32" r="30" fill="{color}" stroke="#ffff00" stroke-width="2"/>'
+        f'<text x="32" y="38" text-anchor="middle" fill="#ffffff" font-family="monospace" font-size="18" font-weight="bold">{text}</text>'
+        f'</svg>'
+    )
+    return Response(svg, mimetype="image/svg+xml", headers={"Cache-Control": "public, max-age=300"})
+
+
 @app.route("/stream/<station_name>")
 def stream_station(station_name):
     url = RADIO_STATIONS.get(station_name)
     if not url:
         return "Station not found", 404
-    if not stream_semaphore.acquire(timeout=1):
-        return "Stream busy, try again", 503
     return Response(
         generate_stream(url),
         mimetype="audio/mpeg",
@@ -348,10 +445,10 @@ def stream_video_radio(station_name):
     url = RADIO_STATIONS.get(station_name)
     if not url:
         return "Station not found", 404
-    if not vid_stream_semaphore.acquire(timeout=1):
-        return "Video stream busy, toggle Vid OFF", 503
 
     def generate_av():
+        if not vid_stream_semaphore.acquire(timeout=3):
+            return
         cmd = [
             "ffmpeg",
             "-loglevel", "error",
@@ -421,8 +518,6 @@ def start_record_route(station_name):
     url = RADIO_STATIONS.get(station_name)
     if not url:
         return jsonify({"error": "Station not found"}), 404
-    if not stream_semaphore.acquire(timeout=1):
-        return jsonify({"error": "Stream busy"}), 503
 
     cleanup_old_recordings()
     st_title = AIR_STATIONS.get(station_name, {}).get("title", station_name)
@@ -445,7 +540,7 @@ def start_record_route(station_name):
     def writer():
         try:
             with open(filepath, "wb") as f:
-                for chunk in generate_stream(url, stop_event=stop_event):
+                for chunk in generate_ffmpeg_stream(url, stop_event=stop_event):
                     if stop_event.is_set():
                         break
                     f.write(chunk)
@@ -534,7 +629,8 @@ def index():
             .nav-arrow { background: #111; color: #ff0; border: 1px solid #0f0; border-radius: 8px; width: 42px; height: 140px; font-size: 20px; font-weight: bold; cursor: pointer; }
             .single-tile { display: table-cell; vertical-align: middle; background: #111; border: 2px solid #0f0; border-radius: 12px; padding: 12px 8px; cursor: pointer; }
             .single-tile.playing { border-color: #ff0; background: #022; }
-            .radio-badge { width: 58px; height: 58px; line-height: 58px; border-radius: 50%; border: 2px solid #ff0; color: #fff; font-size: 16px; font-weight: bold; margin: 0 auto 8px; }
+            .radio-badge { width: 62px; height: 62px; border-radius: 50%; border: 2px solid #ff0; overflow: hidden; margin: 0 auto 8px; }
+            .radio-badge img { width: 62px; height: 62px; display: block; object-fit: cover; }
             .tile-title { color: #ff0; font-size: 13px; font-weight: bold; margin-bottom: 4px; word-break: break-word; }
             .tile-meta { color: #0d0; font-size: 10px; margin-bottom: 8px; }
             .play-pill { display: inline-block; background: #030; color: #fff; border: 1px solid #0f0; border-radius: 4px; padding: 4px 12px; font-size: 11px; font-weight: bold; }
@@ -569,7 +665,9 @@ def index():
         <div class="spotlight-wrap">
             <div class="nav-cell"><button class="nav-arrow" onclick="stepStation(-1)">&lt;</button></div>
             <div class="single-tile" id="spotlightTile" onclick="playCurrent(nokiaVidMode)">
-                <div class="radio-badge" id="tileBadge" style="background:#1b5e20;">AIR</div>
+                <div class="radio-badge" id="tileBadge" style="background:#1b5e20;">
+                    <img id="tileIcon" src="" alt="AIR">
+                </div>
                 <div class="tile-title" id="tileTitle">Loading...</div>
                 <div class="tile-meta" id="tileMeta">-</div>
                 <div class="play-pill" id="tileAction">Play</div>
@@ -609,6 +707,7 @@ def index():
             const modeBtn = document.getElementById("modeBtn");
             const tileEl = document.getElementById("spotlightTile");
             const tileBadge = document.getElementById("tileBadge");
+            const tileIcon = document.getElementById("tileIcon");
             const tileTitle = document.getElementById("tileTitle");
             const tileMeta = document.getElementById("tileMeta");
             const tileAction = document.getElementById("tileAction");
@@ -626,8 +725,8 @@ def index():
             function renderSpotlight() {
                 if (!filteredStations.length) {
                     countEl.textContent = "0 / " + allStations.length;
-                    tileBadge.textContent = "AIR";
                     tileBadge.style.background = "#333";
+                    tileIcon.src = "/icon/_empty";
                     tileTitle.textContent = "No match";
                     tileMeta.textContent = "Reset filters";
                     tileAction.textContent = "-";
@@ -637,8 +736,9 @@ def index():
                 if (viewIndex < 0 || viewIndex >= filteredStations.length) viewIndex = 0;
                 const st = filteredStations[viewIndex];
                 countEl.textContent = (viewIndex + 1) + " / " + filteredStations.length;
-                tileBadge.textContent = st.icon_text || "AIR";
                 tileBadge.style.background = st.icon_color || "#1b5e20";
+                tileIcon.alt = st.icon_text || "AIR";
+                tileIcon.src = "/icon/" + encodeURIComponent(st.id);
                 tileTitle.textContent = st.title;
                 tileMeta.textContent = st.state;
                 const isPlaying = playingId === st.id;
