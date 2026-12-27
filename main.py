@@ -11,7 +11,6 @@ import uuid
 import hashlib
 from flask import Flask, Response, render_template_string, url_for, send_from_directory, jsonify
 
-# Mock subprocess fallback if required
 if __name__ != "__main__":
     class MockProcess:
         def __init__(self): pass
@@ -31,7 +30,6 @@ if __name__ != "__main__":
 
 app = Flask(__name__)
 
-# Server-side storage & Koyeb safety limits
 RECORDINGS_DIR = "/tmp/radio_recordings"
 ICONS_DIR = "/tmp/radio_icons"
 os.makedirs(RECORDINGS_DIR, exist_ok=True)
