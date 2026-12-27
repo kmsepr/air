@@ -58,14 +58,6 @@ ICON_COLORS = [
     "#006064", "#827717"
 ]
 
-LANGUAGE_KEYWORDS = [
-    "Malayalam", "Hindi", "Tamil", "Telugu", "Kannada", "Bengali", "Marathi",
-    "Gujarati", "Punjabi", "Odia", "Oriya", "Assamese", "Urdu", "Sanskrit",
-    "Konkani", "Kashmiri", "Sindhi", "Nepali", "Manipuri", "Bodo", "Dogri",
-    "Maithili", "Santali", "English", "Mizo", "Khasi", "Garo", "Rajasthani",
-    "Bhojpuri", "Tulu", "Chhattisgarhi", "Haryanvi", "Kumaoni", "Garhwali"
-]
-
 STATE_KEYWORDS = {
     "Kerala": ["kerala", "kochi", "cochin", "trivandrum", "thiruvananthapuram", "kozhikode", "calicut", "thrissur", "kannur", "kollam", "manjeri", "devikulam", "alappuzha", "kottayam", "ananthapuri"],
     "Tamil Nadu": ["tamil", "chennai", "madras", "coimbatore", "madurai", "tiruchirappalli", "trichy", "tirunelveli", "nagercoil", "ooty", "salem", "kodai"],
@@ -153,16 +145,6 @@ def infer_state(name: str, raw_state: str = "") -> str:
     return "National / Other"
 
 
-def infer_language(name: str, raw_lang: str = "") -> str:
-    if raw_lang and raw_lang.strip():
-        return raw_lang.strip()
-    low = (name or "").lower()
-    for lang in LANGUAGE_KEYWORDS:
-        if lang.lower() in low:
-            return lang
-    return "General"
-
-
 def sync_radio_stations():
     RADIO_STATIONS.clear()
     for st_id, st_info in AIR_STATIONS.items():
@@ -186,13 +168,11 @@ def fetch_all_akashvani_stations():
                                 name = (item.get("channel_name") or item.get("name") or item.get("title") or "").strip()
                                 stream = (item.get("stream_url") or item.get("url") or item.get("stream") or "").strip()
                                 state = item.get("state") or item.get("region") or ""
-                                lang = item.get("language") or item.get("lang") or ""
                                 if name and stream:
                                     extracted.append({
                                         "title": name,
                                         "url": stream,
                                         "state": infer_state(name, str(state)),
-                                        "language": infer_language(name, str(lang)),
                                     })
                     elif isinstance(data, dict):
                         for k, v in data.items():
@@ -202,19 +182,16 @@ def fetch_all_akashvani_stations():
                                     "title": name,
                                     "url": v.strip(),
                                     "state": infer_state(name),
-                                    "language": infer_language(name),
                                 })
                             elif isinstance(v, dict):
                                 name = (v.get("channel_name") or v.get("name") or k).strip()
                                 stream = (v.get("stream_url") or v.get("url") or v.get("stream") or "").strip()
                                 state = v.get("state") or v.get("region") or ""
-                                lang = v.get("language") or v.get("lang") or ""
                                 if stream:
                                     extracted.append({
                                         "title": name,
                                         "url": stream,
                                         "state": infer_state(name, str(state)),
-                                        "language": infer_language(name, str(lang)),
                                     })
                     return extracted
         except Exception as err:
@@ -240,7 +217,6 @@ def update_all_akashvani():
             "title": item["title"],
             "url": item["url"],
             "state": item["state"],
-            "language": item["language"],
             "icon_text": make_icon_text(item["title"]),
             "icon_color": make_icon_color(item["state"] + item["title"]),
         }
@@ -529,26 +505,21 @@ def download_recording(filename):
 def index():
     all_stations = []
     states_set = set()
-    languages_set = set()
 
     for st_id, st_info in AIR_STATIONS.items():
         state = st_info.get("state", "National / Other")
-        lang = st_info.get("language", "General")
         states_set.add(state)
-        languages_set.add(lang)
         all_stations.append({
             "id": st_id,
             "title": st_info["title"],
             "url": st_info["url"],
             "state": state,
-            "language": lang,
             "icon_text": st_info.get("icon_text", "AIR"),
             "icon_color": st_info.get("icon_color", "#1b5e20"),
             "is_hls": is_hls_url(st_info["url"]),
         })
 
     states_list = sorted(states_set)
-    languages_list = sorted(languages_set)
 
     html = """
     <!DOCTYPE html>
@@ -592,12 +563,6 @@ def index():
                 <option value="">All States</option>
                 {% for st in states_list %}
                     <option value="{{ st }}">{{ st }}</option>
-                {% endfor %}
-            </select>
-            <select id="languageFilter" onchange="applyFilters()">
-                <option value="">All Langs</option>
-                {% for lg in languages_list %}
-                    <option value="{{ lg }}">{{ lg }}</option>
                 {% endfor %}
             </select>
         </div>
@@ -683,7 +648,7 @@ def index():
                 tileBadge.textContent = st.icon_text || "AIR";
                 tileBadge.style.background = st.icon_color || "#1b5e20";
                 tileTitle.textContent = st.title;
-                tileMeta.textContent = st.state + " | " + st.language;
+                tileMeta.textContent = st.state;
                 const isPlaying = playingId === st.id;
                 tileEl.className = isPlaying ? "single-tile playing" : "single-tile";
                 tileAction.textContent = isPlaying ? "Playing" : (nokiaVidMode ? "Play Vid" : "Play");
@@ -717,15 +682,13 @@ def index():
             function applyFilters() {
                 const q = (document.getElementById("searchInput").value || "").toLowerCase().trim();
                 const stFilter = document.getElementById("stateFilter").value;
-                const lgFilter = document.getElementById("languageFilter").value;
 
                 filteredStations = [];
                 for (let i = 0; i < allStations.length; i++) {
                     const st = allStations[i];
-                    const matchQ = !q || st.title.toLowerCase().indexOf(q) !== -1 || st.state.toLowerCase().indexOf(q) !== -1 || st.language.toLowerCase().indexOf(q) !== -1;
+                    const matchQ = !q || st.title.toLowerCase().indexOf(q) !== -1 || st.state.toLowerCase().indexOf(q) !== -1;
                     const matchState = !stFilter || st.state === stFilter;
-                    const matchLang = !lgFilter || st.language === lgFilter;
-                    if (matchQ && matchState && matchLang) filteredStations.push(st);
+                    if (matchQ && matchState) filteredStations.push(st);
                 }
 
                 viewIndex = 0;
@@ -738,7 +701,6 @@ def index():
             function resetFilters() {
                 document.getElementById("searchInput").value = "";
                 document.getElementById("stateFilter").value = "";
-                document.getElementById("languageFilter").value = "";
                 applyFilters();
             }
 
@@ -856,7 +818,6 @@ def index():
         html,
         all_stations=all_stations,
         states_list=states_list,
-        languages_list=languages_list,
     )
 
 
