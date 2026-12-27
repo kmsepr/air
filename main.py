@@ -549,47 +549,100 @@ def index():
                 font-family: monospace;
                 text-align: center;
                 margin: 0;
-                padding: 8px;
+                padding: 6px;
                 padding-bottom: 185px;
             }
-            h2 { font-size: 19px; margin: 6px 0 6px; color: #00ff00; letter-spacing: 0.5px; }
-            .count-badge { font-size: 12px; color: #ffff00; margin-bottom: 10px; }
-            .filters-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 0 auto 10px; max-width: 900px; }
-            .filters-bar input, .filters-bar select { background: #111; color: #ffff00; border: 1px solid #00ff00; border-radius: 4px; padding: 7px 10px; font-family: monospace; font-size: 12px; outline: none; }
-            .filters-bar input { flex: 1 1 170px; min-width: 140px; }
-            .filters-bar select { flex: 1 1 125px; min-width: 115px; }
-            .action-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-bottom: 10px; }
-            .action-btn { background: #111; color: #00ff00; border: 1px solid #00ff00; padding: 7px 11px; font-family: monospace; font-size: 12px; font-weight: bold; border-radius: 4px; cursor: pointer; }
+            h2 { font-size: 16px; margin: 4px 0; color: #00ff00; }
+            .count-badge { font-size: 11px; color: #ffff00; margin-bottom: 6px; }
+            .filters-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin: 0 auto 6px; max-width: 520px; }
+            .filters-bar input, .filters-bar select { background: #111; color: #ffff00; border: 1px solid #00ff00; border-radius: 4px; padding: 5px 6px; font-family: monospace; font-size: 11px; outline: none; flex: 1 1 120px; }
+            .action-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-bottom: 8px; }
+            .action-btn { background: #111; color: #00ff00; border: 1px solid #00ff00; padding: 5px 8px; font-family: monospace; font-size: 11px; font-weight: bold; border-radius: 4px; cursor: pointer; }
             .action-btn.random { background: #002200; color: #ffff00; border-color: #ffff00; }
             .action-btn.active { background: #ff9900; color: #000; border-color: #ff9900; }
-            .scroll-wrapper { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: 0 auto 10px; }
-            .scroll-arrow { background: #111; color: #ffff00; border: 1px solid #00ff00; border-radius: 6px; width: 32px; height: 220px; font-size: 18px; font-weight: bold; cursor: pointer; flex-shrink: 0; }
-            .scroll-arrow:hover { background: #003300; }
-            .icon-grid { display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, 1fr); grid-auto-columns: 112px; gap: 10px; overflow-x: auto; overflow-y: hidden; scroll-behavior: smooth; padding: 8px 6px 14px; flex: 1; -webkit-overflow-scrolling: touch; }
-            .icon-grid::-webkit-scrollbar { height: 8px; }
-            .icon-grid::-webkit-scrollbar-track { background: #111; }
-            .icon-grid::-webkit-scrollbar-thumb { background: #00aa00; border-radius: 4px; }
-            .icon-tile { background: #111; border: 1px solid #00aa00; border-radius: 10px; padding: 8px 6px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; cursor: pointer; user-select: none; transition: border-color 0.15s, background 0.15s; }
-            .icon-tile:hover { border-color: #ffff00; background: #191919; }
-            .icon-tile.playing { border: 2px solid #ffff00; background: #002a00; }
-            .radio-badge { width: 50px; height: 50px; border-radius: 50%; border: 2px solid #00ff00; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 14px; font-weight: bold; letter-spacing: 0.5px; margin-bottom: 6px; }
-            .icon-tile.playing .radio-badge { border-color: #ffff00; box-shadow: 0 0 8px #ffff00; }
-            .tile-title { color: #ffff00; font-size: 11px; font-weight: bold; line-height: 1.2; text-align: center; max-width: 100%; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; margin-bottom: 3px; }
-            .tile-meta { color: #00dd00; font-size: 9px; line-height: 1.15; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+            /* Single-tile spotlight carousel for small/keypad screens */
+            .spotlight-wrap {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 6px;
+                max-width: 360px;
+                margin: 6px auto 10px;
+            }
+            .nav-arrow {
+                background: #111;
+                color: #ffff00;
+                border: 1px solid #00ff00;
+                border-radius: 8px;
+                width: 44px;
+                height: 150px;
+                font-size: 22px;
+                font-weight: bold;
+                cursor: pointer;
+                flex-shrink: 0;
+            }
+            .nav-arrow:active { background: #003300; }
+            .single-tile {
+                flex: 1;
+                max-width: 240px;
+                min-height: 150px;
+                background: #111;
+                border: 2px solid #00ff00;
+                border-radius: 12px;
+                padding: 12px 10px;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                user-select: none;
+            }
+            .single-tile.playing { border-color: #ffff00; background: #002a00; }
+            .radio-badge {
+                width: 62px;
+                height: 62px;
+                border-radius: 50%;
+                border: 2px solid #ffff00;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                color: #fff;
+                font-size: 18px;
+                font-weight: bold;
+                margin-bottom: 8px;
+            }
+            .tile-title {
+                color: #ffff00;
+                font-size: 13px;
+                font-weight: bold;
+                line-height: 1.25;
+                margin-bottom: 4px;
+                word-break: break-word;
+            }
+            .tile-meta { color: #00dd00; font-size: 10px; margin-bottom: 8px; }
+            .play-pill {
+                background: #003300;
+                color: #fff;
+                border: 1px solid #00ff00;
+                border-radius: 4px;
+                padding: 4px 12px;
+                font-size: 11px;
+                font-weight: bold;
+            }
             #player { position: fixed; bottom: 0; left: 0; width: 100%; background: #111; border-top: 2px solid #00ff00; padding: 6px 4px; z-index: 1000; }
-            video { width: 92%; max-width: 480px; max-height: 92px; background: #000; }
-            .info { font-size: 11px; color: #00ff00; margin: 3px 0; }
-            .player-controls { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
-            .player-controls button { background: #222; color: #fff; border: 1px solid #00ff00; padding: 4px 9px; font-family: monospace; font-size: 12px; border-radius: 3px; cursor: pointer; }
+            video { width: 92%; max-width: 460px; max-height: 90px; background: #000; }
+            .info { font-size: 10px; color: #00ff00; margin: 2px 0; }
+            .player-controls { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 5px; margin: 3px 0; }
+            .player-controls button { background: #222; color: #fff; border: 1px solid #00ff00; padding: 4px 8px; font-family: monospace; font-size: 11px; border-radius: 3px; cursor: pointer; }
             .player-controls button.recording { background: #990000; border-color: #ff4444; color: #ffff00; font-weight: bold; }
         </style>
     </head>
     <body>
-        <h2>All India Radio &mdash; Akashvani</h2>
-        <div class="count-badge" id="stationCount">Showing {{ all_stations|length }} of {{ all_stations|length }} stations</div>
+        <h2>AIR &mdash; Akashvani</h2>
+        <div class="count-badge" id="stationCount">0 / {{ all_stations|length }}</div>
 
         <div class="filters-bar">
-            <input type="text" id="searchInput" placeholder="Search AIR station..." oninput="applyFilters()">
+            <input type="text" id="searchInput" placeholder="Search..." oninput="applyFilters()">
             <select id="stateFilter" onchange="applyFilters()">
                 <option value="">All States</option>
                 {% for st in states_list %}
@@ -597,7 +650,7 @@ def index():
                 {% endfor %}
             </select>
             <select id="languageFilter" onchange="applyFilters()">
-                <option value="">All Languages</option>
+                <option value="">All Langs</option>
                 {% for lg in languages_list %}
                     <option value="{{ lg }}">{{ lg }}</option>
                 {% endfor %}
@@ -605,33 +658,21 @@ def index():
         </div>
 
         <div class="action-bar">
-            <button class="action-btn random" onclick="playRandom()">Random [0]</button>
-            <button class="action-btn" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto-Play: OFF</button>
-            <button class="action-btn" id="modeBtn" onclick="toggleNokiaMode()">Nokia Vid: OFF</button>
+            <button class="action-btn random" onclick="playRandom()">Rand [0]</button>
+            <button class="action-btn" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto: OFF</button>
+            <button class="action-btn active" id="modeBtn" onclick="toggleNokiaMode()">Vid: ON</button>
             <button class="action-btn" onclick="resetFilters()">Reset</button>
         </div>
 
-        <div class="scroll-wrapper">
-            <button class="scroll-arrow" onclick="scrollGrid(-360)" aria-label="Scroll Left">&lt;</button>
-            <div class="icon-grid" id="stationGrid">
-                {% for s in all_stations %}
-                    <div class="icon-tile"
-                         id="tile-{{ s.id }}"
-                         data-id="{{ s.id }}"
-                         data-title="{{ s.title }}"
-                         data-state="{{ s.state }}"
-                         data-language="{{ s.language }}"
-                         onclick="play('{{ s.id }}', nokiaVidMode)"
-                         title="{{ s.title }} ({{ s.state }} | {{ s.language }})">
-                        <div class="radio-badge" style="background: {{ s.icon_color }};">
-                            {{ s.icon_text }}
-                        </div>
-                        <div class="tile-title">{{ s.title }}</div>
-                        <div class="tile-meta">{{ s.language }}</div>
-                    </div>
-                {% endfor %}
+        <div class="spotlight-wrap">
+            <button class="nav-arrow" onclick="stepStation(-1)" aria-label="Previous">&lt;</button>
+            <div class="single-tile" id="spotlightTile" onclick="playCurrent(true)">
+                <div class="radio-badge" id="tileBadge" style="background:#1b5e20;">AIR</div>
+                <div class="tile-title" id="tileTitle">No stations</div>
+                <div class="tile-meta" id="tileMeta">-</div>
+                <div class="play-pill" id="tileAction">Play</div>
             </div>
-            <button class="scroll-arrow" onclick="scrollGrid(360)" aria-label="Scroll Right">&gt;</button>
+            <button class="nav-arrow" onclick="stepStation(1)" aria-label="Next">&gt;</button>
         </div>
 
         <div id="player" style="display:none;">
@@ -643,16 +684,17 @@ def index():
                 <button onclick="toggleRecord()" id="recordButton">Rec [*]</button>
                 <button onclick="copyUrl()" id="playerCopyButton">Copy</button>
             </div>
-            <div class="info">0=Random | *=Rec | 2/Left=Prev 5=Pause 8/Right=Next #=Hide</div>
+            <div class="info">0=Rand | *=Rec | 2/Left=Prev 5=Pause 8/Right=Next #=Hide</div>
         </div>
 
         <script>
             const allStations = {{ all_stations|tojson }};
             let filteredStations = allStations.slice();
-            let currentId = null;
+            let viewIndex = 0;
+            let playingId = null;
             let autoPlayEnabled = false;
-            let nokiaVidMode = false;
-            let currentForceVideo = false;
+            let nokiaVidMode = true;
+            let currentForceVideo = true;
             let activeRecId = null;
 
             const media = document.getElementById("media");
@@ -660,30 +702,63 @@ def index():
             const now = document.getElementById("nowPlaying");
             const playerCopyBtn = document.getElementById("playerCopyButton");
             const recordBtn = document.getElementById("recordButton");
-            const grid = document.getElementById("stationGrid");
             const countEl = document.getElementById("stationCount");
             const autoPlayBtn = document.getElementById("autoPlayBtn");
             const modeBtn = document.getElementById("modeBtn");
+            const tileEl = document.getElementById("spotlightTile");
+            const tileBadge = document.getElementById("tileBadge");
+            const tileTitle = document.getElementById("tileTitle");
+            const tileMeta = document.getElementById("tileMeta");
+            const tileAction = document.getElementById("tileAction");
 
             function updateAutoPlayBtn() {
-                autoPlayBtn.textContent = autoPlayEnabled ? "Auto-Play: ON" : "Auto-Play: OFF";
+                autoPlayBtn.textContent = autoPlayEnabled ? "Auto: ON" : "Auto: OFF";
                 autoPlayBtn.classList.toggle("active", autoPlayEnabled);
+            }
+
+            function updateModeBtn() {
+                modeBtn.textContent = nokiaVidMode ? "Vid: ON" : "Vid: OFF";
+                modeBtn.classList.toggle("active", nokiaVidMode);
+            }
+
+            function renderSpotlight() {
+                if (!filteredStations.length) {
+                    countEl.textContent = `0 / ${allStations.length}`;
+                    tileBadge.textContent = "AIR";
+                    tileBadge.style.background = "#333";
+                    tileTitle.textContent = "No match";
+                    tileMeta.textContent = "Reset filters";
+                    tileAction.textContent = "-";
+                    tileEl.classList.remove("playing");
+                    return;
+                }
+                if (viewIndex < 0 || viewIndex >= filteredStations.length) viewIndex = 0;
+                const st = filteredStations[viewIndex];
+                countEl.textContent = `${viewIndex + 1} / ${filteredStations.length}`;
+                tileBadge.textContent = st.icon_text || "AIR";
+                tileBadge.style.background = st.icon_color || "#1b5e20";
+                tileTitle.textContent = st.title;
+                tileMeta.textContent = `${st.state} | ${st.language}`;
+                const isPlaying = playingId === st.id;
+                tileEl.classList.toggle("playing", isPlaying);
+                tileAction.textContent = isPlaying ? "Playing" : (nokiaVidMode ? "Play Vid" : "Play");
             }
 
             function toggleAutoPlay() {
                 autoPlayEnabled = !autoPlayEnabled;
                 updateAutoPlayBtn();
-                if (autoPlayEnabled && !currentId && filteredStations.length > 0) {
-                    play(filteredStations[0].id, nokiaVidMode);
+                if (autoPlayEnabled && filteredStations.length > 0) {
+                    playByIndex(viewIndex, nokiaVidMode);
                 }
             }
 
             function toggleNokiaMode() {
                 nokiaVidMode = !nokiaVidMode;
-                modeBtn.textContent = nokiaVidMode ? "Nokia Vid: ON" : "Nokia Vid: OFF";
-                modeBtn.classList.toggle("active", nokiaVidMode);
-                if (currentId) {
-                    play(currentId, nokiaVidMode);
+                updateModeBtn();
+                renderSpotlight();
+                if (playingId) {
+                    const idx = allStations.findIndex(s => s.id === playingId);
+                    if (idx !== -1) playStation(allStations[idx], nokiaVidMode);
                 }
             }
 
@@ -694,38 +769,22 @@ def index():
                 return st.is_hls ? st.url : ("/stream/" + encodeURIComponent(st.id));
             }
 
-            function scrollGrid(amount) { grid.scrollLeft += amount; }
-
             function applyFilters() {
                 const q = document.getElementById("searchInput").value.toLowerCase().trim();
                 const stFilter = document.getElementById("stateFilter").value;
                 const lgFilter = document.getElementById("languageFilter").value;
 
-                filteredStations = [];
-                grid.querySelectorAll(".icon-tile").forEach(tile => {
-                    const id = tile.getAttribute("data-id");
-                    const title = (tile.getAttribute("data-title") || "").toLowerCase();
-                    const state = tile.getAttribute("data-state") || "";
-                    const lang = tile.getAttribute("data-language") || "";
-
-                    const matchQ = !q || title.includes(q) || state.toLowerCase().includes(q) || lang.toLowerCase().includes(q);
-                    const matchState = !stFilter || state === stFilter;
-                    const matchLang = !lgFilter || lang === lgFilter;
-
-                    if (matchQ && matchState && matchLang) {
-                        tile.style.display = "flex";
-                        const found = allStations.find(s => s.id === id);
-                        if (found) filteredStations.push(found);
-                    } else {
-                        tile.style.display = "none";
-                    }
+                filteredStations = allStations.filter(st => {
+                    const matchQ = !q || st.title.toLowerCase().includes(q) || st.state.toLowerCase().includes(q) || st.language.toLowerCase().includes(q);
+                    const matchState = !stFilter || st.state === stFilter;
+                    const matchLang = !lgFilter || st.language === lgFilter;
+                    return matchQ && matchState && matchLang;
                 });
 
-                countEl.textContent = `Showing ${filteredStations.length} of ${allStations.length} stations`;
-                grid.scrollLeft = 0;
-
-                if (autoPlayEnabled && filteredStations.length > 0 && !filteredStations.some(s => s.id === currentId)) {
-                    play(filteredStations[0].id, nokiaVidMode);
+                viewIndex = 0;
+                renderSpotlight();
+                if (autoPlayEnabled && filteredStations.length > 0) {
+                    playByIndex(0, nokiaVidMode);
                 }
             }
 
@@ -736,58 +795,59 @@ def index():
                 applyFilters();
             }
 
-            function highlightTile(id) {
-                grid.querySelectorAll(".icon-tile").forEach(t => t.classList.remove("playing"));
-                const tile = document.getElementById("tile-" + id);
-                if (tile) {
-                    tile.classList.add("playing");
-                    tile.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-                }
-            }
-
-            function play(id, forceVideo = false) {
-                if (activeRecId) stopRecording();
-                const st = allStations.find(s => s.id === id);
+            function playStation(st, forceVideo = nokiaVidMode) {
                 if (!st) return;
-
-                currentId = st.id;
+                if (activeRecId) stopRecording();
+                playingId = st.id;
                 currentForceVideo = !!forceVideo || nokiaVidMode;
                 media.src = getPlaybackUrl(st, currentForceVideo);
                 media.play().catch(() => {});
                 const tag = currentForceVideo ? "[VID] " : (st.is_hls ? "[HLS] " : "[MP3] ");
-                now.textContent = `${tag}${st.title.toUpperCase()} (${st.state} | ${st.language})`;
+                now.textContent = `${tag}${st.title.toUpperCase()}`;
                 player.style.display = "block";
                 playerCopyBtn.textContent = "Copy";
-                highlightTile(st.id);
+                renderSpotlight();
+            }
+
+            function playByIndex(idx, forceVideo = nokiaVidMode) {
+                if (!filteredStations.length) return;
+                viewIndex = (idx + filteredStations.length) % filteredStations.length;
+                playStation(filteredStations[viewIndex], forceVideo);
+            }
+
+            function playCurrent(forceVideo = nokiaVidMode) {
+                if (!filteredStations.length) return;
+                playStation(filteredStations[viewIndex], forceVideo);
             }
 
             function playRandom() {
-                const pool = filteredStations.length ? filteredStations : allStations;
-                if (!pool.length) return;
-                let idx = Math.floor(Math.random() * pool.length);
-                if (pool.length > 1 && pool[idx].id === currentId) {
-                    idx = (idx + 1) % pool.length;
+                if (!filteredStations.length) return;
+                let idx = Math.floor(Math.random() * filteredStations.length);
+                if (filteredStations.length > 1 && idx === viewIndex) {
+                    idx = (idx + 1) % filteredStations.length;
                 }
-                play(pool[idx].id, nokiaVidMode);
+                playByIndex(idx, nokiaVidMode);
             }
 
             function stepStation(delta) {
-                const pool = filteredStations.length ? filteredStations : allStations;
-                if (!pool.length) return;
-                let idx = pool.findIndex(s => s.id === currentId);
-                idx = idx === -1 ? 0 : (idx + delta + pool.length) % pool.length;
-                play(pool[idx].id, nokiaVidMode);
+                if (!filteredStations.length) return;
+                const nextIdx = (viewIndex + delta + filteredStations.length) % filteredStations.length;
+                viewIndex = nextIdx;
+                renderSpotlight();
+                if (autoPlayEnabled || playingId) {
+                    playStation(filteredStations[viewIndex], nokiaVidMode);
+                }
             }
 
             function toggleRecord() {
-                if (!currentId) return;
+                if (!playingId) return;
                 activeRecId ? stopRecording() : startRecording();
             }
 
             function startRecording() {
-                if (!currentId || activeRecId) return;
+                if (!playingId || activeRecId) return;
                 const xhr = new XMLHttpRequest();
-                xhr.open("GET", "/record/start/" + encodeURIComponent(currentId), true);
+                xhr.open("GET", "/record/start/" + encodeURIComponent(playingId), true);
                 xhr.onload = function () {
                     if (xhr.status === 200) {
                         const data = JSON.parse(xhr.responseText);
@@ -817,8 +877,8 @@ def index():
             }
 
             function copyUrl() {
-                if (!currentId) return;
-                const st = allStations.find(s => s.id === currentId);
+                if (!playingId) return;
+                const st = allStations.find(s => s.id === playingId);
                 if (!st) return;
                 const fullUrl = new URL(getPlaybackUrl(st, currentForceVideo), window.location.origin).href;
                 if (navigator.clipboard) navigator.clipboard.writeText(fullUrl).catch(() => {});
@@ -836,6 +896,8 @@ def index():
             });
 
             updateAutoPlayBtn();
+            updateModeBtn();
+            renderSpotlight();
         </script>
     </body>
     </html>
