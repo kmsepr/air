@@ -1,3 +1,6 @@
+Here is the complete `main.py` ready to pair with your all-in-one `Dockerfile` (`gunicorn ... main:app` on port `8000`).
+
+```python
 import subprocess
 import time
 import json
@@ -602,7 +605,6 @@ def index():
             .scroll-arrow:hover {
                 background: #003300;
             }
-            /* Horizontal Scrollable 2-Row Icon Grid */
             .icon-grid {
                 display: grid;
                 grid-auto-flow: column;
@@ -1006,4 +1008,6 @@ def index():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    port = int(os.environ.get("PORT", "8000"))
+    app.run(host="0.0.0.0", port=port, debug=False)
+```
