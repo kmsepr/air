@@ -30,11 +30,17 @@ if __name__ != "__main__":
 
 app = Flask(__name__)
 
-# Server-side recording storage & safety limits
+# Server-side recording storage & Koyeb safety limits
 RECORDINGS_DIR = "/tmp/radio_recordings"
 os.makedirs(RECORDINGS_DIR, exist_ok=True)
-MAX_RECORD_BYTES = 100 * 1024 * 1024  # 100 MB safety cap
-MAX_FILE_AGE_SECONDS = 3600 * 4     # 4 hours auto-cleanup
+MAX_RECORD_BYTES = 50 * 1024 * 1024   # 50 MB safety cap for small containers
+MAX_FILE_AGE_SECONDS = 3600 * 2      # 2 hours auto-cleanup
+MAX_CONCURRENT_STREAMS = int(os.environ.get("MAX_CONCURRENT_STREAMS", "4"))
+MAX_CONCURRENT_VID_STREAMS = int(os.environ.get("MAX_CONCURRENT_VID_STREAMS", "1"))
+
+stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_STREAMS)
+vid_stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_VID_STREAMS)
+
 active_recordings = {}
 recordings_lock = threading.Lock()
 
@@ -171,7 +177,7 @@ def fetch_all_akashvani_stations():
                 url,
                 headers={"User-Agent": "Mozilla/5.0 (Flask AIR Radio Player)"}
             )
-            with urllib.request.urlopen(req, timeout=10) as response:
+            with urllib.request.urlopen(req, timeout=8) as response:
                 if response.status == 200:
                     data = json.loads(response.read().decode("utf-8"))
                     extracted = []
@@ -262,9 +268,14 @@ schedule_periodic_updates(interval_hours=12)
 
 
 def generate_stream(url, stop_event=None):
+    acquired = stream_semaphore.acquire(timeout=5)
+    if not acquired:
+        return
+
     def build_command():
         return [
             "ffmpeg",
+            "-loglevel", "error",
             "-reconnect", "1",
             "-reconnect_streamed", "1",
             "-reconnect_delay_max", "10",
@@ -303,19 +314,35 @@ def generate_stream(url, stop_event=None):
                 except Exception:
                     pass
 
-    while True:
-        if stop_event and stop_event.is_set():
-            break
-        try:
-            for chunk in run_ffmpeg(build_command()):
-                if stop_event and stop_event.is_set():
-                    break
-                yield chunk
-        except Exception as e:
-            print("FFmpeg error:", e)
-        if stop_event and stop_event.is_set():
-            break
-        time.sleep(1)
+    try:
+        retries = 0
+        while retries < 6:
+            if stop_event and stop_event.is_set():
+                break
+            try:
+                got_data = False
+                for chunk in run_ffmpeg(build_command()):
+                    if stop_event and stop_event.is_set():
+                        break
+                    got_data = True
+                    yield chunk
+                if got_data:
+                    retries = 0
+                else:
+                    retries += 1
+            except Exception as e:
+                print("FFmpeg error:", e)
+                retries += 1
+            if stop_event and stop_event.is_set():
+                break
+            time.sleep(1)
+    finally:
+        stream_semaphore.release()
+
+
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "stations": len(AIR_STATIONS)})
 
 
 @app.route("/stream/<station_name>")
@@ -341,8 +368,12 @@ def stream_video_radio(station_name):
         return "Station not found", 404
 
     def generate_av():
+        acquired = vid_stream_semaphore.acquire(timeout=3)
+        if not acquired:
+            return
         cmd = [
             "ffmpeg",
+            "-loglevel", "error",
             "-re",
             "-f", "lavfi",
             "-i", "color=c=black:s=160x120:r=5",
@@ -391,6 +422,7 @@ def stream_video_radio(station_name):
                     proc.wait(timeout=2)
                 except Exception:
                     pass
+            vid_stream_semaphore.release()
 
     return Response(
         generate_av(),
@@ -520,219 +552,36 @@ def index():
                 padding: 8px;
                 padding-bottom: 185px;
             }
-            h2 {
-                font-size: 19px;
-                margin: 6px 0 6px;
-                color: #00ff00;
-                letter-spacing: 0.5px;
-            }
-            .count-badge {
-                font-size: 12px;
-                color: #ffff00;
-                margin-bottom: 10px;
-            }
-            .filters-bar {
-                display: flex;
-                flex-wrap: wrap;
-                justify-content: center;
-                gap: 6px;
-                margin: 0 auto 10px;
-                max-width: 900px;
-            }
-            .filters-bar input,
-            .filters-bar select {
-                background: #111;
-                color: #ffff00;
-                border: 1px solid #00ff00;
-                border-radius: 4px;
-                padding: 7px 10px;
-                font-family: monospace;
-                font-size: 12px;
-                outline: none;
-            }
+            h2 { font-size: 19px; margin: 6px 0 6px; color: #00ff00; letter-spacing: 0.5px; }
+            .count-badge { font-size: 12px; color: #ffff00; margin-bottom: 10px; }
+            .filters-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 0 auto 10px; max-width: 900px; }
+            .filters-bar input, .filters-bar select { background: #111; color: #ffff00; border: 1px solid #00ff00; border-radius: 4px; padding: 7px 10px; font-family: monospace; font-size: 12px; outline: none; }
             .filters-bar input { flex: 1 1 170px; min-width: 140px; }
             .filters-bar select { flex: 1 1 125px; min-width: 115px; }
-            .action-bar {
-                display: flex;
-                flex-wrap: wrap;
-                justify-content: center;
-                gap: 6px;
-                margin-bottom: 10px;
-            }
-            .action-btn {
-                background: #111;
-                color: #00ff00;
-                border: 1px solid #00ff00;
-                padding: 7px 11px;
-                font-family: monospace;
-                font-size: 12px;
-                font-weight: bold;
-                border-radius: 4px;
-                cursor: pointer;
-            }
-            .action-btn.random {
-                background: #002200;
-                color: #ffff00;
-                border-color: #ffff00;
-            }
-            .action-btn.active {
-                background: #ff9900;
-                color: #000;
-                border-color: #ff9900;
-            }
-            .scroll-wrapper {
-                display: flex;
-                align-items: center;
-                gap: 6px;
-                max-width: 100%;
-                margin: 0 auto 10px;
-            }
-            .scroll-arrow {
-                background: #111;
-                color: #ffff00;
-                border: 1px solid #00ff00;
-                border-radius: 6px;
-                width: 32px;
-                height: 220px;
-                font-size: 18px;
-                font-weight: bold;
-                cursor: pointer;
-                flex-shrink: 0;
-            }
-            .scroll-arrow:hover {
-                background: #003300;
-            }
-            .icon-grid {
-                display: grid;
-                grid-auto-flow: column;
-                grid-template-rows: repeat(2, 1fr);
-                grid-auto-columns: 112px;
-                gap: 10px;
-                overflow-x: auto;
-                overflow-y: hidden;
-                scroll-behavior: smooth;
-                padding: 8px 6px 14px;
-                flex: 1;
-                -webkit-overflow-scrolling: touch;
-            }
-            .icon-grid::-webkit-scrollbar {
-                height: 8px;
-            }
-            .icon-grid::-webkit-scrollbar-track {
-                background: #111;
-            }
-            .icon-grid::-webkit-scrollbar-thumb {
-                background: #00aa00;
-                border-radius: 4px;
-            }
-            .icon-tile {
-                background: #111;
-                border: 1px solid #00aa00;
-                border-radius: 10px;
-                padding: 8px 6px;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: space-between;
-                cursor: pointer;
-                user-select: none;
-                transition: border-color 0.15s, background 0.15s;
-            }
-            .icon-tile:hover {
-                border-color: #ffff00;
-                background: #191919;
-            }
-            .icon-tile.playing {
-                border: 2px solid #ffff00;
-                background: #002a00;
-            }
-            .radio-badge {
-                width: 50px;
-                height: 50px;
-                border-radius: 50%;
-                border: 2px solid #00ff00;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                color: #fff;
-                font-size: 14px;
-                font-weight: bold;
-                letter-spacing: 0.5px;
-                margin-bottom: 6px;
-                position: relative;
-            }
-            .icon-tile.playing .radio-badge {
-                border-color: #ffff00;
-                box-shadow: 0 0 8px #ffff00;
-            }
-            .tile-title {
-                color: #ffff00;
-                font-size: 11px;
-                font-weight: bold;
-                line-height: 1.2;
-                text-align: center;
-                max-width: 100%;
-                overflow: hidden;
-                display: -webkit-box;
-                -webkit-line-clamp: 2;
-                -webkit-box-orient: vertical;
-                margin-bottom: 3px;
-            }
-            .tile-meta {
-                color: #00dd00;
-                font-size: 9px;
-                line-height: 1.15;
-                text-align: center;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                max-width: 100%;
-            }
-            #player {
-                position: fixed;
-                bottom: 0;
-                left: 0;
-                width: 100%;
-                background: #111;
-                border-top: 2px solid #00ff00;
-                padding: 6px 4px;
-                z-index: 1000;
-            }
-            video {
-                width: 92%;
-                max-width: 480px;
-                max-height: 92px;
-                background: #000;
-            }
-            .info {
-                font-size: 11px;
-                color: #00ff00;
-                margin: 3px 0;
-            }
-            .player-controls {
-                display: flex;
-                justify-content: center;
-                align-items: center;
-                flex-wrap: wrap;
-                gap: 6px;
-                margin: 4px 0;
-            }
-            .player-controls button {
-                background: #222;
-                color: #fff;
-                border: 1px solid #00ff00;
-                padding: 4px 9px;
-                font-family: monospace;
-                font-size: 12px;
-                border-radius: 3px;
-                cursor: pointer;
-            }
-            .player-controls button.recording {
-                background: #990000;
-                border-color: #ff4444;
-                color: #ffff00;
-                font-weight: bold;
-            }
+            .action-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-bottom: 10px; }
+            .action-btn { background: #111; color: #00ff00; border: 1px solid #00ff00; padding: 7px 11px; font-family: monospace; font-size: 12px; font-weight: bold; border-radius: 4px; cursor: pointer; }
+            .action-btn.random { background: #002200; color: #ffff00; border-color: #ffff00; }
+            .action-btn.active { background: #ff9900; color: #000; border-color: #ff9900; }
+            .scroll-wrapper { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: 0 auto 10px; }
+            .scroll-arrow { background: #111; color: #ffff00; border: 1px solid #00ff00; border-radius: 6px; width: 32px; height: 220px; font-size: 18px; font-weight: bold; cursor: pointer; flex-shrink: 0; }
+            .scroll-arrow:hover { background: #003300; }
+            .icon-grid { display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, 1fr); grid-auto-columns: 112px; gap: 10px; overflow-x: auto; overflow-y: hidden; scroll-behavior: smooth; padding: 8px 6px 14px; flex: 1; -webkit-overflow-scrolling: touch; }
+            .icon-grid::-webkit-scrollbar { height: 8px; }
+            .icon-grid::-webkit-scrollbar-track { background: #111; }
+            .icon-grid::-webkit-scrollbar-thumb { background: #00aa00; border-radius: 4px; }
+            .icon-tile { background: #111; border: 1px solid #00aa00; border-radius: 10px; padding: 8px 6px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; cursor: pointer; user-select: none; transition: border-color 0.15s, background 0.15s; }
+            .icon-tile:hover { border-color: #ffff00; background: #191919; }
+            .icon-tile.playing { border: 2px solid #ffff00; background: #002a00; }
+            .radio-badge { width: 50px; height: 50px; border-radius: 50%; border: 2px solid #00ff00; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 14px; font-weight: bold; letter-spacing: 0.5px; margin-bottom: 6px; }
+            .icon-tile.playing .radio-badge { border-color: #ffff00; box-shadow: 0 0 8px #ffff00; }
+            .tile-title { color: #ffff00; font-size: 11px; font-weight: bold; line-height: 1.2; text-align: center; max-width: 100%; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; margin-bottom: 3px; }
+            .tile-meta { color: #00dd00; font-size: 9px; line-height: 1.15; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+            #player { position: fixed; bottom: 0; left: 0; width: 100%; background: #111; border-top: 2px solid #00ff00; padding: 6px 4px; z-index: 1000; }
+            video { width: 92%; max-width: 480px; max-height: 92px; background: #000; }
+            .info { font-size: 11px; color: #00ff00; margin: 3px 0; }
+            .player-controls { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+            .player-controls button { background: #222; color: #fff; border: 1px solid #00ff00; padding: 4px 9px; font-family: monospace; font-size: 12px; border-radius: 3px; cursor: pointer; }
+            .player-controls button.recording { background: #990000; border-color: #ff4444; color: #ffff00; font-weight: bold; }
         </style>
     </head>
     <body>
@@ -757,7 +606,7 @@ def index():
 
         <div class="action-bar">
             <button class="action-btn random" onclick="playRandom()">Random [0]</button>
-            <button class="action-btn" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto-Play: ON</button>
+            <button class="action-btn" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto-Play: OFF</button>
             <button class="action-btn" id="modeBtn" onclick="toggleNokiaMode()">Nokia Vid: OFF</button>
             <button class="action-btn" onclick="resetFilters()">Reset</button>
         </div>
@@ -801,7 +650,7 @@ def index():
             const allStations = {{ all_stations|tojson }};
             let filteredStations = allStations.slice();
             let currentId = null;
-            let autoPlayEnabled = true;
+            let autoPlayEnabled = false;
             let nokiaVidMode = false;
             let currentForceVideo = false;
             let activeRecId = null;
@@ -845,9 +694,7 @@ def index():
                 return st.is_hls ? st.url : ("/stream/" + encodeURIComponent(st.id));
             }
 
-            function scrollGrid(amount) {
-                grid.scrollLeft += amount;
-            }
+            function scrollGrid(amount) { grid.scrollLeft += amount; }
 
             function applyFilters() {
                 const q = document.getElementById("searchInput").value.toLowerCase().trim();
@@ -989,9 +836,6 @@ def index():
             });
 
             updateAutoPlayBtn();
-            if (autoPlayEnabled && filteredStations.length > 0) {
-                play(filteredStations[0].id, nokiaVidMode);
-            }
         </script>
     </body>
     </html>
@@ -1007,4 +851,3 @@ def index():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8000"))
     app.run(host="0.0.0.0", port=port, debug=False)
-```
