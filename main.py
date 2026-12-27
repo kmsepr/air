@@ -30,13 +30,13 @@ if __name__ != "__main__":
 
 app = Flask(__name__)
 
-# Server-side recording storage & Koyeb safety limits
+# Server-side recording storage & safety limits
 RECORDINGS_DIR = "/tmp/radio_recordings"
 os.makedirs(RECORDINGS_DIR, exist_ok=True)
-MAX_RECORD_BYTES = 50 * 1024 * 1024   # 50 MB safety cap for small containers
-MAX_FILE_AGE_SECONDS = 3600 * 2      # 2 hours auto-cleanup
-MAX_CONCURRENT_STREAMS = int(os.environ.get("MAX_CONCURRENT_STREAMS", "4"))
-MAX_CONCURRENT_VID_STREAMS = int(os.environ.get("MAX_CONCURRENT_VID_STREAMS", "1"))
+MAX_RECORD_BYTES = 50 * 1024 * 1024
+MAX_FILE_AGE_SECONDS = 3600 * 2
+MAX_CONCURRENT_STREAMS = int(os.environ.get("MAX_CONCURRENT_STREAMS", "6"))
+MAX_CONCURRENT_VID_STREAMS = int(os.environ.get("MAX_CONCURRENT_VID_STREAMS", "2"))
 
 stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_STREAMS)
 vid_stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_VID_STREAMS)
@@ -44,7 +44,6 @@ vid_stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_VID_STREAMS)
 active_recordings = {}
 recordings_lock = threading.Lock()
 
-# Exclusive All India Radio storage
 AIR_STATIONS = {}
 RADIO_STATIONS = {}
 
@@ -272,16 +271,25 @@ def generate_stream(url, stop_event=None):
     if not acquired:
         return
 
-    def build_command():
-        return [
+    def build_command(is_amagi):
+        base = [
             "ffmpeg",
             "-loglevel", "error",
             "-reconnect", "1",
             "-reconnect_streamed", "1",
             "-reconnect_delay_max", "10",
-            "-i", url,
-            "-vn", "-ac", "1", "-b:a", "64k", "-f", "mp3", "-"
         ]
+        if is_amagi:
+            base += [
+                "-user_agent", "Mozilla/5.0",
+                "-headers", "Referer: https://www.google.com\r\n",
+                "-protocol_whitelist", "file,http,https,tcp,tls",
+            ]
+        base += ["-i", url]
+        if is_amagi:
+            base += ["-map", "a:0"]
+        base += ["-vn", "-ac", "1", "-b:a", "64k", "-f", "mp3", "-"]
+        return base
 
     def run_ffmpeg(cmd):
         proc = subprocess.Popen(
@@ -314,6 +322,7 @@ def generate_stream(url, stop_event=None):
                 except Exception:
                     pass
 
+    is_amagi = "amagi.tv" in (url or "")
     try:
         retries = 0
         while retries < 6:
@@ -321,11 +330,17 @@ def generate_stream(url, stop_event=None):
                 break
             try:
                 got_data = False
-                for chunk in run_ffmpeg(build_command()):
+                for chunk in run_ffmpeg(build_command(is_amagi)):
                     if stop_event and stop_event.is_set():
                         break
                     got_data = True
                     yield chunk
+                if not got_data and is_amagi:
+                    for chunk in run_ffmpeg(build_command(False)):
+                        if stop_event and stop_event.is_set():
+                            break
+                        got_data = True
+                        yield chunk
                 if got_data:
                     retries = 0
                 else:
@@ -542,98 +557,29 @@ def index():
         <title>All India Radio (Akashvani)</title>
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <style>
-            * { box-sizing: border-box; }
-            body {
-                background: #000;
-                color: #00ff00;
-                font-family: monospace;
-                text-align: center;
-                margin: 0;
-                padding: 6px;
-                padding-bottom: 185px;
-            }
-            h2 { font-size: 16px; margin: 4px 0; color: #00ff00; }
-            .count-badge { font-size: 11px; color: #ffff00; margin-bottom: 6px; }
-            .filters-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin: 0 auto 6px; max-width: 520px; }
-            .filters-bar input, .filters-bar select { background: #111; color: #ffff00; border: 1px solid #00ff00; border-radius: 4px; padding: 5px 6px; font-family: monospace; font-size: 11px; outline: none; flex: 1 1 120px; }
-            .action-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-bottom: 8px; }
-            .action-btn { background: #111; color: #00ff00; border: 1px solid #00ff00; padding: 5px 8px; font-family: monospace; font-size: 11px; font-weight: bold; border-radius: 4px; cursor: pointer; }
-            .action-btn.random { background: #002200; color: #ffff00; border-color: #ffff00; }
-            .action-btn.active { background: #ff9900; color: #000; border-color: #ff9900; }
-            .spotlight-wrap {
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                gap: 6px;
-                max-width: 360px;
-                margin: 6px auto 10px;
-            }
-            .nav-arrow {
-                background: #111;
-                color: #ffff00;
-                border: 1px solid #00ff00;
-                border-radius: 8px;
-                width: 44px;
-                height: 150px;
-                font-size: 22px;
-                font-weight: bold;
-                cursor: pointer;
-                flex-shrink: 0;
-            }
-            .nav-arrow:active { background: #003300; }
-            .single-tile {
-                flex: 1;
-                max-width: 240px;
-                min-height: 150px;
-                background: #111;
-                border: 2px solid #00ff00;
-                border-radius: 12px;
-                padding: 12px 10px;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                cursor: pointer;
-                user-select: none;
-            }
-            .single-tile.playing { border-color: #ffff00; background: #002a00; }
-            .radio-badge {
-                width: 62px;
-                height: 62px;
-                border-radius: 50%;
-                border: 2px solid #ffff00;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                color: #fff;
-                font-size: 18px;
-                font-weight: bold;
-                margin-bottom: 8px;
-            }
-            .tile-title {
-                color: #ffff00;
-                font-size: 13px;
-                font-weight: bold;
-                line-height: 1.25;
-                margin-bottom: 4px;
-                word-break: break-word;
-            }
-            .tile-meta { color: #00dd00; font-size: 10px; margin-bottom: 8px; }
-            .play-pill {
-                background: #003300;
-                color: #fff;
-                border: 1px solid #00ff00;
-                border-radius: 4px;
-                padding: 4px 12px;
-                font-size: 11px;
-                font-weight: bold;
-            }
-            #player { position: fixed; bottom: 0; left: 0; width: 100%; background: #111; border-top: 2px solid #00ff00; padding: 6px 4px; z-index: 1000; }
-            video { width: 92%; max-width: 460px; max-height: 90px; background: #000; }
-            .info { font-size: 10px; color: #00ff00; margin: 2px 0; }
-            .player-controls { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 5px; margin: 3px 0; }
-            .player-controls button { background: #222; color: #fff; border: 1px solid #00ff00; padding: 4px 8px; font-family: monospace; font-size: 11px; border-radius: 3px; cursor: pointer; }
-            .player-controls button.recording { background: #990000; border-color: #ff4444; color: #ffff00; font-weight: bold; }
+            body { background: #000; color: #0f0; font-family: monospace; text-align: center; margin: 0; padding: 6px; padding-bottom: 175px; }
+            h2 { font-size: 16px; margin: 4px 0; color: #0f0; }
+            .count-badge { font-size: 11px; color: #ff0; margin-bottom: 6px; }
+            .filters-bar { margin-bottom: 6px; }
+            .filters-bar input, .filters-bar select { background: #111; color: #ff0; border: 1px solid #0f0; border-radius: 4px; padding: 5px; font-family: monospace; font-size: 11px; margin: 2px; }
+            .action-bar { margin-bottom: 8px; }
+            .action-btn { background: #111; color: #0f0; border: 1px solid #0f0; padding: 5px 8px; font-family: monospace; font-size: 11px; font-weight: bold; border-radius: 4px; cursor: pointer; margin: 2px; }
+            .action-btn.random { background: #020; color: #ff0; border-color: #ff0; }
+            .action-btn.active { background: #f90; color: #000; border-color: #f90; }
+            .spotlight-wrap { display: table; width: 100%; max-width: 360px; margin: 6px auto 10px; }
+            .nav-cell { display: table-cell; vertical-align: middle; width: 46px; }
+            .nav-arrow { background: #111; color: #ff0; border: 1px solid #0f0; border-radius: 8px; width: 42px; height: 140px; font-size: 20px; font-weight: bold; cursor: pointer; }
+            .single-tile { display: table-cell; vertical-align: middle; background: #111; border: 2px solid #0f0; border-radius: 12px; padding: 12px 8px; cursor: pointer; }
+            .single-tile.playing { border-color: #ff0; background: #022; }
+            .radio-badge { width: 58px; height: 58px; line-height: 58px; border-radius: 50%; border: 2px solid #ff0; color: #fff; font-size: 16px; font-weight: bold; margin: 0 auto 8px; }
+            .tile-title { color: #ff0; font-size: 13px; font-weight: bold; margin-bottom: 4px; word-break: break-word; }
+            .tile-meta { color: #0d0; font-size: 10px; margin-bottom: 8px; }
+            .play-pill { display: inline-block; background: #030; color: #fff; border: 1px solid #0f0; border-radius: 4px; padding: 4px 12px; font-size: 11px; font-weight: bold; }
+            #player { position: fixed; bottom: 0; left: 0; width: 100%; background: #111; border-top: 2px solid #0f0; padding: 6px 0; z-index: 1000; }
+            video { width: 92%; max-height: 95px; background: #000; }
+            .info { font-size: 10px; color: #0f0; margin: 2px 0; }
+            .player-controls button { background: #222; color: #fff; border: 1px solid #0f0; padding: 4px 8px; font-family: monospace; font-size: 11px; border-radius: 3px; cursor: pointer; margin: 2px; }
+            .player-controls button.recording { background: #900; border-color: #f44; color: #ff0; font-weight: bold; }
         </style>
     </head>
     <body>
@@ -641,7 +587,7 @@ def index():
         <div class="count-badge" id="stationCount">0 / {{ all_stations|length }}</div>
 
         <div class="filters-bar">
-            <input type="text" id="searchInput" placeholder="Search..." oninput="applyFilters()">
+            <input type="text" id="searchInput" placeholder="Search..." onkeyup="applyFilters()">
             <select id="stateFilter" onchange="applyFilters()">
                 <option value="">All States</option>
                 {% for st in states_list %}
@@ -658,20 +604,20 @@ def index():
 
         <div class="action-bar">
             <button class="action-btn random" onclick="playRandom()">Rand [0]</button>
-            <button class="action-btn active" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto: ON</button>
-            <button class="action-btn active" id="modeBtn" onclick="toggleNokiaMode()">Vid: ON</button>
+            <button class="action-btn" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto: OFF</button>
+            <button class="action-btn" id="modeBtn" onclick="toggleNokiaMode()">Vid: OFF</button>
             <button class="action-btn" onclick="resetFilters()">Reset</button>
         </div>
 
         <div class="spotlight-wrap">
-            <button class="nav-arrow" onclick="stepStation(-1)" aria-label="Previous">&lt;</button>
-            <div class="single-tile" id="spotlightTile" onclick="playCurrent(true)">
+            <div class="nav-cell"><button class="nav-arrow" onclick="stepStation(-1)">&lt;</button></div>
+            <div class="single-tile" id="spotlightTile" onclick="playCurrent(nokiaVidMode)">
                 <div class="radio-badge" id="tileBadge" style="background:#1b5e20;">AIR</div>
-                <div class="tile-title" id="tileTitle">No stations</div>
+                <div class="tile-title" id="tileTitle">Loading...</div>
                 <div class="tile-meta" id="tileMeta">-</div>
                 <div class="play-pill" id="tileAction">Play</div>
             </div>
-            <button class="nav-arrow" onclick="stepStation(1)" aria-label="Next">&gt;</button>
+            <div class="nav-cell"><button class="nav-arrow" onclick="stepStation(1)">&gt;</button></div>
         </div>
 
         <div id="player" style="display:none;">
@@ -683,7 +629,7 @@ def index():
                 <button onclick="toggleRecord()" id="recordButton">Rec [*]</button>
                 <button onclick="copyUrl()" id="playerCopyButton">Copy</button>
             </div>
-            <div class="info">0=Rand | *=Rec | 2/Left=Prev 5=Pause 8/Right=Next #=Hide</div>
+            <div class="info">0=Rand | *=Rec | 2=Prev 5=Pause 8=Next #=Hide</div>
         </div>
 
         <script>
@@ -691,9 +637,9 @@ def index():
             let filteredStations = allStations.slice();
             let viewIndex = 0;
             let playingId = null;
-            let autoPlayEnabled = true;
-            let nokiaVidMode = true;
-            let currentForceVideo = true;
+            let autoPlayEnabled = false;
+            let nokiaVidMode = false;
+            let currentForceVideo = false;
             let activeRecId = null;
 
             const media = document.getElementById("media");
@@ -712,34 +658,34 @@ def index():
 
             function updateAutoPlayBtn() {
                 autoPlayBtn.textContent = autoPlayEnabled ? "Auto: ON" : "Auto: OFF";
-                autoPlayBtn.classList.toggle("active", autoPlayEnabled);
+                autoPlayBtn.className = autoPlayEnabled ? "action-btn active" : "action-btn";
             }
 
             function updateModeBtn() {
                 modeBtn.textContent = nokiaVidMode ? "Vid: ON" : "Vid: OFF";
-                modeBtn.classList.toggle("active", nokiaVidMode);
+                modeBtn.className = nokiaVidMode ? "action-btn active" : "action-btn";
             }
 
             function renderSpotlight() {
                 if (!filteredStations.length) {
-                    countEl.textContent = `0 / ${allStations.length}`;
+                    countEl.textContent = "0 / " + allStations.length;
                     tileBadge.textContent = "AIR";
                     tileBadge.style.background = "#333";
                     tileTitle.textContent = "No match";
                     tileMeta.textContent = "Reset filters";
                     tileAction.textContent = "-";
-                    tileEl.classList.remove("playing");
+                    tileEl.className = "single-tile";
                     return;
                 }
                 if (viewIndex < 0 || viewIndex >= filteredStations.length) viewIndex = 0;
                 const st = filteredStations[viewIndex];
-                countEl.textContent = `${viewIndex + 1} / ${filteredStations.length}`;
+                countEl.textContent = (viewIndex + 1) + " / " + filteredStations.length;
                 tileBadge.textContent = st.icon_text || "AIR";
                 tileBadge.style.background = st.icon_color || "#1b5e20";
                 tileTitle.textContent = st.title;
-                tileMeta.textContent = `${st.state} | ${st.language}`;
+                tileMeta.textContent = st.state + " | " + st.language;
                 const isPlaying = playingId === st.id;
-                tileEl.classList.toggle("playing", isPlaying);
+                tileEl.className = isPlaying ? "single-tile playing" : "single-tile";
                 tileAction.textContent = isPlaying ? "Playing" : (nokiaVidMode ? "Play Vid" : "Play");
             }
 
@@ -756,8 +702,8 @@ def index():
                 updateModeBtn();
                 renderSpotlight();
                 if (playingId) {
-                    const idx = allStations.findIndex(s => s.id === playingId);
-                    if (idx !== -1) playStation(allStations[idx], nokiaVidMode);
+                    const st = allStations.find(s => s.id === playingId);
+                    if (st) playStation(st, nokiaVidMode);
                 }
             }
 
@@ -769,16 +715,18 @@ def index():
             }
 
             function applyFilters() {
-                const q = document.getElementById("searchInput").value.toLowerCase().trim();
+                const q = (document.getElementById("searchInput").value || "").toLowerCase().trim();
                 const stFilter = document.getElementById("stateFilter").value;
                 const lgFilter = document.getElementById("languageFilter").value;
 
-                filteredStations = allStations.filter(st => {
-                    const matchQ = !q || st.title.toLowerCase().includes(q) || st.state.toLowerCase().includes(q) || st.language.toLowerCase().includes(q);
+                filteredStations = [];
+                for (let i = 0; i < allStations.length; i++) {
+                    const st = allStations[i];
+                    const matchQ = !q || st.title.toLowerCase().indexOf(q) !== -1 || st.state.toLowerCase().indexOf(q) !== -1 || st.language.toLowerCase().indexOf(q) !== -1;
                     const matchState = !stFilter || st.state === stFilter;
                     const matchLang = !lgFilter || st.language === lgFilter;
-                    return matchQ && matchState && matchLang;
-                });
+                    if (matchQ && matchState && matchLang) filteredStations.push(st);
+                }
 
                 viewIndex = 0;
                 renderSpotlight();
@@ -794,27 +742,28 @@ def index():
                 applyFilters();
             }
 
-            function playStation(st, forceVideo = nokiaVidMode) {
+            function playStation(st, forceVideo) {
                 if (!st) return;
                 if (activeRecId) stopRecording();
                 playingId = st.id;
-                currentForceVideo = !!forceVideo || nokiaVidMode;
+                currentForceVideo = !!(forceVideo || nokiaVidMode);
                 media.src = getPlaybackUrl(st, currentForceVideo);
-                media.play().catch(() => {});
+                media.load();
+                try { const p = media.play(); if (p && p.catch) p.catch(function(){}); } catch (e) {}
                 const tag = currentForceVideo ? "[VID] " : (st.is_hls ? "[HLS] " : "[MP3] ");
-                now.textContent = `${tag}${st.title.toUpperCase()}`;
+                now.textContent = tag + st.title.toUpperCase();
                 player.style.display = "block";
                 playerCopyBtn.textContent = "Copy";
                 renderSpotlight();
             }
 
-            function playByIndex(idx, forceVideo = nokiaVidMode) {
+            function playByIndex(idx, forceVideo) {
                 if (!filteredStations.length) return;
                 viewIndex = (idx + filteredStations.length) % filteredStations.length;
                 playStation(filteredStations[viewIndex], forceVideo);
             }
 
-            function playCurrent(forceVideo = nokiaVidMode) {
+            function playCurrent(forceVideo) {
                 if (!filteredStations.length) return;
                 playStation(filteredStations[viewIndex], forceVideo);
             }
@@ -830,8 +779,7 @@ def index():
 
             function stepStation(delta) {
                 if (!filteredStations.length) return;
-                const nextIdx = (viewIndex + delta + filteredStations.length) % filteredStations.length;
-                viewIndex = nextIdx;
+                viewIndex = (viewIndex + delta + filteredStations.length) % filteredStations.length;
                 renderSpotlight();
                 if (autoPlayEnabled || playingId) {
                     playStation(filteredStations[viewIndex], nokiaVidMode);
@@ -852,7 +800,7 @@ def index():
                         const data = JSON.parse(xhr.responseText);
                         activeRecId = data.rec_id;
                         recordBtn.textContent = "Stop [*]";
-                        recordBtn.classList.add("recording");
+                        recordBtn.className = "recording";
                     }
                 };
                 xhr.send();
@@ -863,7 +811,7 @@ def index():
                 const recId = activeRecId;
                 activeRecId = null;
                 recordBtn.textContent = "Rec [*]";
-                recordBtn.classList.remove("recording");
+                recordBtn.className = "";
                 const xhr = new XMLHttpRequest();
                 xhr.open("GET", "/record/stop/" + encodeURIComponent(recId), true);
                 xhr.onload = function () {
@@ -880,26 +828,26 @@ def index():
                 const st = allStations.find(s => s.id === playingId);
                 if (!st) return;
                 const fullUrl = new URL(getPlaybackUrl(st, currentForceVideo), window.location.origin).href;
-                if (navigator.clipboard) navigator.clipboard.writeText(fullUrl).catch(() => {});
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(fullUrl).catch(function(){});
+                }
                 playerCopyBtn.textContent = "Copied";
             }
 
             document.addEventListener("keydown", function (e) {
-                if (document.activeElement && ["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+                const tag = document.activeElement ? document.activeElement.tagName : "";
+                if (tag === "INPUT" || tag === "SELECT") return;
                 if (e.key === "0") playRandom();
                 else if (e.key === "*") toggleRecord();
                 else if (e.key === "2" || e.key === "ArrowLeft") stepStation(-1);
                 else if (e.key === "8" || e.key === "ArrowRight") stepStation(1);
-                else if (e.key === "5") media.paused ? media.play().catch(() => {}) : media.pause();
+                else if (e.key === "5") media.paused ? media.play() : media.pause();
                 else if (e.key === "#") player.style.display = "none";
             });
 
             updateAutoPlayBtn();
             updateModeBtn();
             renderSpotlight();
-            if (autoPlayEnabled && filteredStations.length > 0) {
-                playByIndex(0, nokiaVidMode);
-            }
         </script>
     </body>
     </html>
