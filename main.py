@@ -7,6 +7,7 @@ import re
 import os
 import sys
 import uuid
+import hashlib
 from flask import Flask, Response, render_template_string, url_for, send_from_directory, jsonify
 
 # Mock subprocess fallback if required
@@ -37,13 +38,87 @@ MAX_FILE_AGE_SECONDS = 3600 * 4     # 4 hours auto-cleanup
 active_recordings = {}
 recordings_lock = threading.Lock()
 
+# Exclusive All India Radio storage
+AIR_STATIONS = {}
+RADIO_STATIONS = {}
+
+GITHUB_JSON_URLS = [
+    "https://raw.githubusercontent.com/codito/akashvani/master/stations.json",
+    "https://raw.githubusercontent.com/codito/akashvani/main/stations.json",
+]
+
+ICON_COLORS = [
+    "#1b5e20", "#0d47a1", "#4a148c", "#b71c1c", "#e65100",
+    "#004d40", "#33691e", "#880e4f", "#3e2723", "#1a237e",
+    "#006064", "#827717"
+]
+
+LANGUAGE_KEYWORDS = [
+    "Malayalam", "Hindi", "Tamil", "Telugu", "Kannada", "Bengali", "Marathi",
+    "Gujarati", "Punjabi", "Odia", "Oriya", "Assamese", "Urdu", "Sanskrit",
+    "Konkani", "Kashmiri", "Sindhi", "Nepali", "Manipuri", "Bodo", "Dogri",
+    "Maithili", "Santali", "English", "Mizo", "Khasi", "Garo", "Rajasthani",
+    "Bhojpuri", "Tulu", "Chhattisgarhi", "Haryanvi", "Kumaoni", "Garhwali"
+]
+
+STATE_KEYWORDS = {
+    "Kerala": ["kerala", "kochi", "cochin", "trivandrum", "thiruvananthapuram", "kozhikode", "calicut", "thrissur", "kannur", "kollam", "manjeri", "devikulam", "alappuzha", "kottayam", "ananthapuri"],
+    "Tamil Nadu": ["tamil", "chennai", "madras", "coimbatore", "madurai", "tiruchirappalli", "trichy", "tirunelveli", "nagercoil", "ooty", "salem", "kodai"],
+    "Karnataka": ["karnataka", "bengaluru", "bangalore", "mysuru", "mysore", "mangaluru", "mangalore", "dharwad", "kalaburagi", "gulbarga", "hospet", "bhadravati", "madikeri", "hassan", "raichur"],
+    "Andhra Pradesh": ["andhra", "vijayawada", "visakhapatnam", "vizag", "tirupati", "cuddapah", "kadapa", "kurnool", "ananthapur", "nellore", "markapur"],
+    "Telangana": ["telangana", "hyderabad", "warangal", "nizamabad", "kothagudem", "adilabad"],
+    "Maharashtra": ["maharashtra", "mumbai", "bombay", "pune", "nagpur", "aurangabad", "jalgaon", "ratnagiri", "sangli", "solapur", "parbhani", "akola", "kolhapur", "ahmednagar", "nashik"],
+    "Gujarat": ["gujarat", "ahmedabad", "vadodara", "rajkot", "bhuj", "surat", "godhra", "himmatnagar", "ahwa"],
+    "Delhi": ["delhi", "indraprastha", "national", "vividhbharati", "vividh bharati", "fm gold", "fm rainbow"],
+    "West Bengal": ["west bengal", "kolkata", "calcutta", "siliguri", "kurseong", "murshidabad", "shantiniketan"],
+    "Uttar Pradesh": ["uttar pradesh", "lucknow", "varanasi", "allahabad", "prayagraj", "gorakhpur", "agra", "mathura", "kanpur", "rampur", "bareilly", "jhansi", "faizabad"],
+    "Rajasthan": ["rajasthan", "jaipur", "jodhpur", "udaipur", "bikaner", "kota", "ajmer", "barmer", "jaisalmer", "churu", "suratgarh", "alwar"],
+    "Madhya Pradesh": ["madhya pradesh", "bhopal", "indore", "jabalpur", "gwalior", "chhatarpur", "rewa", "balaghat", "betul", "chhindwara", "khandwa", "sagar", "shahdol", "shivpuri"],
+    "Bihar": ["bihar", "patna", "bhagalpur", "darbhanga", "sasaram", "purnea"],
+    "Odisha": ["odisha", "orissa", "cuttack", "sambalpur", "jeypore", "berhampur", "baripada", "bolangir", "bhawanipatna", "rourkela", "puri", "joranda"],
+    "Punjab": ["punjab", "jalandhar", "patiala", "bathinda", "amritsar"],
+    "Haryana": ["haryana", "rohtak", "hisar", "kurukshetra"],
+    "Jammu & Kashmir": ["jammu", "srinagar", "kashmir", "leh", "ladakh", "poonch", "kargil"],
+    "Himachal Pradesh": ["himachal", "shimla", "dharamshala", "hamirpur", "kullu"],
+    "Uttarakhand": ["uttarakhand", "dehradun", "almora", "pauri", "pithoragarh", "chamoli"],
+    "Assam": ["assam", "guwahati", "dibrugarh", "silchar", "haflong", "diphu", "jorhat", "kokrajhar"],
+    "Goa": ["goa", "panaji"],
+    "Jharkhand": ["jharkhand", "ranchi", "jamshedpur", "daltonganj", "hazaribagh", "chaibasa"],
+    "Chhattisgarh": ["chhattisgarh", "raipur", "ambikapur", "jagdalpur", "bilaspur", "raigarh"],
+    "Manipur": ["manipur", "imphal"],
+    "Meghalaya": ["meghalaya", "shillong", "tura", "jowai"],
+    "Mizoram": ["mizoram", "aizawl", "lunglei"],
+    "Nagaland": ["nagaland", "kohima", "mokokchung"],
+    "Sikkim": ["sikkim", "gangtok"],
+    "Tripura": ["tripura", "agartala", "kailashahar", "belonia"],
+    "Arunachal Pradesh": ["arunachal", "itanagar", "pasighat", "tawang", "tezu", "ziro"],
+    "Puducherry": ["puducherry", "pondicherry", "karaikal"],
+    "Andaman & Nicobar": ["andaman", "port blair"],
+    "Lakshadweep": ["lakshadweep", "kavaratti"],
+    "Chandigarh": ["chandigarh"],
+}
+
 
 def is_hls_url(url: str) -> bool:
     return ".m3u8" in (url or "").lower()
 
 
+def make_icon_text(title: str) -> str:
+    cleaned = re.sub(r'\b(air|akashvani|all india radio|fm|radio)\b', '', title, flags=re.IGNORECASE).strip()
+    words = [w for w in re.split(r'[^a-zA-Z0-9]+', cleaned or title) if w]
+    if not words:
+        return "AIR"
+    if len(words) == 1:
+        return words[0][:3].upper()
+    return (words[0][0] + words[1][0]).upper()
+
+
+def make_icon_color(key: str) -> str:
+    digest = hashlib.md5((key or "air").encode("utf-8")).hexdigest()
+    return ICON_COLORS[int(digest[:4], 16) % len(ICON_COLORS)]
+
+
 def cleanup_old_recordings():
-    """Deletes old temporary recordings in /tmp/radio_recordings so disk stays clean."""
     now_ts = time.time()
     try:
         for fname in os.listdir(RECORDINGS_DIR):
@@ -58,89 +133,35 @@ def cleanup_old_recordings():
         pass
 
 
-# Categorized Radio & TV Stations
-STATION_CATEGORIES = {
-    # Loaded dynamically from codito/akashvani GitHub repo (no dead hardcoded AIR links)
-    "air": {},
-    "tv": {
-        "safari_tv": {"title": "Safari TV", "url": "https://j78dp346yq5r-hls-live.5centscdn.com/safari/live.stream/chunks.m3u8"},
-        "victers_tv": {"title": "Victers TV", "url": "https://932y4x26ljv8-hls-live.5centscdn.com/victers/tv.stream/victers/tv1/chunks.m3u8"},
-        "kairali_we": {"title": "Kairali WE", "url": "https://yuppmedtaorire.akamaized.net/v1/master/a0d007312bfd99c47f76b77ae26b1ccdaae76cb1/wetv_nim_https/050522/wetv/playlist.m3u8"},
-        "mazhavil_manorama": {"title": "Mazhavil Manorama", "url": "https://yuppmedtaorire.akamaized.net/v1/master/a0d007312bfd99c47f76b77ae26b1ccdaae76cb1/mazhavilmanorama_nim_https/050522/mazhavilmanorama/playlist.m3u8"},
-        "24_news": {"title": "24 News", "url": "https://segment.yuppcdn.net/110322/channel24/playlist.m3u8"},
-        "amrita_tv": {"title": "Amrita TV", "url": "https://ddash74r36xqp.cloudfront.net/master.m3u8"},
-        "asianet_news": {"title": "Asianet News", "url": "https://amg13737-amg13737c1-amgplt0016.playout.now3.amagi.tv/playlist/amg13737-amg13737c1-amgplt0016/playlist.m3u8"},
-        "media_one": {"title": "Media One", "url": "https://cdn-3.pishow.tv/live/1481/master.m3u8"},
-        "manorama_news": {"title": "Manorama News", "url": "https://mmtvnews1.akamaized.net/v1/master/673630b269b766886555eebfddd4f27f3de3ab50/mmtvNewsCampaign1/index.m3u8"},
-        "en_vivo": {"title": "RT En Vivo", "url": "https://rt-esp.rttv.com/dvr/rtesp/playlist_1600Kb.m3u8"},
-    },
-    "others": {
-        "muthnabi_radio": {"title": "Muthnabi Radio", "url": "http://cast4.my-control-panel.com/proxy/muthnabi/stream"},
-        "radio_nellikka": {"title": "Radio Nellikka", "url": "https://usa20.fastcast4u.com:2130/stream"},
-        "radio_mattoli": {"title": "Radio Mattoli", "url": "https://cast1.my-control-panel.com/proxy/radiomattoli/stream"},
-        "malayalam_1": {"title": "Malayalam 1", "url": "http://167.114.131.90:5412/stream"},
-        "radio_digital_malayali": {"title": "Radio Digital Malayali", "url": "https://radio.digitalmalayali.in/listen/stream/radio.mp3"},
-        "malayalam_90s": {"title": "Malayalam 90s", "url": "https://stream-159.zeno.fm/gm3g9amzm0hvv?zs-x-7jq8ksTOav9ZhlYHi9xw"},
-        "aural_oldies": {"title": "Aural Oldies", "url": "https://stream-162.zeno.fm/tksfwb1mgzzuv?zs=SxeQj1-7R0alsZSWJie5eQ"},
-        "radio_malayalam": {"title": "Radio Malayalam", "url": "https://radiomalayalamfm.com/radio/8000/radio.mp3"},
-        "swaranjali": {"title": "Swaranjali", "url": "https://stream-161.zeno.fm/x7mve2vt01zuv?zs-D4nK05-7SSK2FZAsvumh2w"},
-        "radio_beat_malayalam": {"title": "Radio Beat Malayalam", "url": "http://live.exertion.in:8050/radio.mp3"},
-        "shahul_radio": {"title": "Shahul Radio", "url": "https://stream-150.zeno.fm/cynbm5ngx38uv?zs=Ktca5StNRWm-sdIR7GloVg"},
-        "raja_radio": {"title": "Raja Radio", "url": "http://159.203.111.241:8026/stream"},
-        "nonstop_hindi": {"title": "Nonstop Hindi", "url": "http://s5.voscast.com:8216/stream"},
-        "motivational_series": {"title": "Motivational Series", "url": "http://104.7.66.64:8010"},
-        "deenagers_radio": {"title": "Deenagers Radio", "url": "http://104.7.66.64:8003/"},
-        "hajj_channel": {"title": "Hajj Channel", "url": "http://104.7.66.64:8005"},
-        "abc_islam": {"title": "ABC Islam", "url": "http://s10.voscast.com:9276/stream"},
-        "eram_fm": {"title": "Eram FM", "url": "http://icecast2.edisimo.com:8000/eramfm.mp3"},
-        "al_sumood_fm": {"title": "Al Sumood FM", "url": "http://us3.internet-radio.com/proxy/alsumoodfm2020?mp=/stream"},
-        "nur_ala_nur": {"title": "Nur Ala Nur", "url": "http://104.7.66.64:8011/"},
-        "ruqya_radio": {"title": "Ruqya Radio", "url": "http://104.7.66.64:8004"},
-        "seiyun_radio": {"title": "Seiyun Radio", "url": "http://s2.radio.co/s26c62011e/listen"},
-        "noor_al_eman": {"title": "Noor Al Eman", "url": "http://edge.mixlr.com/channel/boaht"},
-        "sam_yemen": {"title": "Sam Yemen", "url": "https://edge.mixlr.com/channel/kijwr"},
-        "afaq": {"title": "Afaq", "url": "https://edge.mixlr.com/channel/rumps"},
-        "alfasi_radio": {"title": "Alfasi Radio", "url": "https://qurango.net/radio/mishary_alafasi"},
-        "tafsir_quran": {"title": "Tafsir Quran", "url": "https://radio.quranradiotafsir.com/9992/stream"},
-        "sirat_al_mustaqim": {"title": "Sirat Al Mustaqim", "url": "http://104.7.66.64:8091/stream"},
-        "river_nile_radio": {"title": "River Nile Radio", "url": "http://104.7.66.64:8087"},
-        "quran_radio_cairo": {"title": "Quran Radio Cairo", "url": "http://n02.radiojar.com/8s5u5tpdtwzuv"},
-        "quran_radio_nablus": {"title": "Quran Radio Nablus", "url": "http://www.quran-radio.org:8002/"},
-        "al_nour": {"title": "Al Nour", "url": "http://audiostreaming.itworkscdn.com:9066/"},
-        "allahu_akbar_radio": {"title": "Allahu Akbar Radio", "url": "http://66.45.232.132:9996/stream"},
-        "omar_abdul_kafi_radio": {"title": "Omar Abdul Kafi Radio", "url": "http://104.7.66.64:8007"},
-        "urdu_islamic_lecture": {"title": "Urdu Islamic Lecture", "url": "http://144.91.121.54:27001/channel_02.aac"},
-        "hob_nabi": {"title": "Hob Nabi", "url": "http://216.245.210.78:8098/stream"},
-        "sanaa_radio": {"title": "Sanaa Radio", "url": "http://dc5.serverse.com/proxy/pbmhbvxs/stream"},
-        "rubat_ataq": {"title": "Rubat Ataq", "url": "http://stream.zeno.fm/5tpfc8d7xqruv"},
-        "al_jazeera": {"title": "Al Jazeera", "url": "http://live-hls-audio-web-aja.getaj.net/VOICE-AJA/index.m3u8"},
-        "oman_radio": {"title": "Oman Radio", "url": "https://partwota.cdn.mgmlcdn.com/omanrdoorg/omanrdo.stream_aac/chunklist.m3u8"},
-        "radio_jornal": {"title": "Radio Jornal", "url": "https://player-ne10-radiojornal-app.stream.uol.com.br/live/radiojornalrecifeapp.m3u8"},
-        "arabic": {"title": "Arabic Radio", "url": "https://live.arabicradio.net/hls/arabic.m3u8"},
-    }
-}
+def make_slug(name):
+    slug = re.sub(r'[^a-zA-Z0-9]+', '_', name.strip()).strip('_').lower()
+    return slug or "air_station"
 
-RADIO_STATIONS = {}
+
+def infer_state(name: str, raw_state: str = "") -> str:
+    if raw_state and raw_state.strip():
+        return raw_state.strip()
+    low = (name or "").lower()
+    for state, keywords in STATE_KEYWORDS.items():
+        if any(kw in low for kw in keywords):
+            return state
+    return "National / Other"
+
+
+def infer_language(name: str, raw_lang: str = "") -> str:
+    if raw_lang and raw_lang.strip():
+        return raw_lang.strip()
+    low = (name or "").lower()
+    for lang in LANGUAGE_KEYWORDS:
+        if lang.lower() in low:
+            return lang
+    return "General"
 
 
 def sync_radio_stations():
     RADIO_STATIONS.clear()
-    for cat in STATION_CATEGORIES.values():
-        for st_id, st_info in cat.items():
-            RADIO_STATIONS[st_id] = st_info["url"]
-
-
-sync_radio_stations()
-
-GITHUB_JSON_URLS = [
-    "https://raw.githubusercontent.com/codito/akashvani/master/stations.json",
-    "https://raw.githubusercontent.com/codito/akashvani/main/stations.json",
-]
-
-
-def make_slug(name):
-    slug = re.sub(r'[^a-zA-Z0-9]+', '_', name.strip()).strip('_').lower()
-    return slug or "air_station"
+    for st_id, st_info in AIR_STATIONS.items():
+        RADIO_STATIONS[st_id] = st_info["url"]
 
 
 def fetch_all_akashvani_stations():
@@ -148,7 +169,7 @@ def fetch_all_akashvani_stations():
         try:
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": "Mozilla/5.0 (Flask Radio Player)"}
+                headers={"User-Agent": "Mozilla/5.0 (Flask AIR Radio Player)"}
             )
             with urllib.request.urlopen(req, timeout=10) as response:
                 if response.status == 200:
@@ -157,19 +178,39 @@ def fetch_all_akashvani_stations():
                     if isinstance(data, list):
                         for item in data:
                             if isinstance(item, dict):
-                                name = item.get("channel_name") or item.get("name") or item.get("title") or ""
-                                stream = item.get("stream_url") or item.get("url") or item.get("stream") or ""
+                                name = (item.get("channel_name") or item.get("name") or item.get("title") or "").strip()
+                                stream = (item.get("stream_url") or item.get("url") or item.get("stream") or "").strip()
+                                state = item.get("state") or item.get("region") or ""
+                                lang = item.get("language") or item.get("lang") or ""
                                 if name and stream:
-                                    extracted.append((name.strip(), stream.strip()))
+                                    extracted.append({
+                                        "title": name,
+                                        "url": stream,
+                                        "state": infer_state(name, str(state)),
+                                        "language": infer_language(name, str(lang)),
+                                    })
                     elif isinstance(data, dict):
                         for k, v in data.items():
                             if isinstance(v, str):
-                                extracted.append((k.strip(), v.strip()))
+                                name = k.strip()
+                                extracted.append({
+                                    "title": name,
+                                    "url": v.strip(),
+                                    "state": infer_state(name),
+                                    "language": infer_language(name),
+                                })
                             elif isinstance(v, dict):
-                                name = v.get("channel_name") or v.get("name") or k
-                                stream = v.get("stream_url") or v.get("url") or v.get("stream") or ""
+                                name = (v.get("channel_name") or v.get("name") or k).strip()
+                                stream = (v.get("stream_url") or v.get("url") or v.get("stream") or "").strip()
+                                state = v.get("state") or v.get("region") or ""
+                                lang = v.get("language") or v.get("lang") or ""
                                 if stream:
-                                    extracted.append((name.strip(), stream.strip()))
+                                    extracted.append({
+                                        "title": name,
+                                        "url": stream,
+                                        "state": infer_state(name, str(state)),
+                                        "language": infer_language(name, str(lang)),
+                                    })
                     return extracted
         except Exception as err:
             print(f"Note: Failed fetching from {url}: {err}")
@@ -183,18 +224,26 @@ def update_all_akashvani():
         return
 
     new_air_stations = {}
-    for name, stream_url in stations:
-        slug_base = make_slug(name)
+    for item in stations:
+        slug_base = make_slug(item["title"])
         slug = slug_base
         count = 1
         while slug in new_air_stations:
             count += 1
             slug = f"{slug_base}_{count}"
-        new_air_stations[slug] = {"title": name, "url": stream_url}
+        new_air_stations[slug] = {
+            "title": item["title"],
+            "url": item["url"],
+            "state": item["state"],
+            "language": item["language"],
+            "icon_text": make_icon_text(item["title"]),
+            "icon_color": make_icon_color(item["state"] + item["title"]),
+        }
 
-    STATION_CATEGORIES["air"] = new_air_stations
+    AIR_STATIONS.clear()
+    AIR_STATIONS.update(new_air_stations)
     sync_radio_stations()
-    print(f"Loaded {len(new_air_stations)} Akashvani stations from GitHub.")
+    print(f"Loaded {len(AIR_STATIONS)} All India Radio stations from GitHub.")
 
 
 def schedule_periodic_updates(interval_hours=12):
@@ -213,24 +262,15 @@ schedule_periodic_updates(interval_hours=12)
 
 
 def generate_stream(url, stop_event=None):
-    def build_command(is_amagi):
-        base = [
+    def build_command():
+        return [
             "ffmpeg",
             "-reconnect", "1",
             "-reconnect_streamed", "1",
             "-reconnect_delay_max", "10",
+            "-i", url,
+            "-vn", "-ac", "1", "-b:a", "64k", "-f", "mp3", "-"
         ]
-        if is_amagi:
-            base += [
-                "-user_agent", "Mozilla/5.0",
-                "-headers", "Referer: https://www.google.com\r\n",
-                "-protocol_whitelist", "file,http,https,tcp,tls",
-            ]
-        base += ["-i", url]
-        if is_amagi:
-            base += ["-map", "a:0"]
-        base += ["-vn", "-ac", "1", "-b:a", "64k", "-f", "mp3", "-"]
-        return base
 
     def run_ffmpeg(cmd):
         proc = subprocess.Popen(
@@ -263,24 +303,14 @@ def generate_stream(url, stop_event=None):
                 except Exception:
                     pass
 
-    is_amagi = "amagi.tv" in url
     while True:
         if stop_event and stop_event.is_set():
             break
         try:
-            got_data = False
-            for chunk in run_ffmpeg(build_command(is_amagi)):
+            for chunk in run_ffmpeg(build_command()):
                 if stop_event and stop_event.is_set():
                     break
-                got_data = True
                 yield chunk
-            if stop_event and stop_event.is_set():
-                break
-            if is_amagi and not got_data:
-                for chunk in run_ffmpeg(build_command(False)):
-                    if stop_event and stop_event.is_set():
-                        break
-                    yield chunk
         except Exception as e:
             print("FFmpeg error:", e)
         if stop_event and stop_event.is_set():
@@ -380,13 +410,8 @@ def start_record_route(station_name):
         return jsonify({"error": "Station not found"}), 404
 
     cleanup_old_recordings()
-    st_title = station_name
-    for cat in STATION_CATEGORIES.values():
-        if station_name in cat:
-            st_title = cat[station_name]["title"]
-            break
-
-    safe_name = re.sub(r'[^a-zA-Z0-9_-]+', '_', st_title).strip('_') or "radio"
+    st_title = AIR_STATIONS.get(station_name, {}).get("title", station_name)
+    safe_name = re.sub(r'[^a-zA-Z0-9_-]+', '_', st_title).strip('_') or "air_radio"
     stamp = time.strftime("%Y%m%d_%H%M%S")
     rec_id = uuid.uuid4().hex[:8]
     filename = f"{safe_name}_{stamp}_{rec_id}.mp3"
@@ -456,196 +481,467 @@ def download_recording(filename):
 @app.route("/")
 def index():
     all_stations = []
-    for cat_key, stations in STATION_CATEGORIES.items():
-        for st_id, st_info in stations.items():
-            all_stations.append({
-                "id": st_id,
-                "title": st_info["title"],
-                "url": st_info["url"],
-                "category": cat_key,
-                "is_hls": is_hls_url(st_info["url"]),
-            })
+    states_set = set()
+    languages_set = set()
+
+    for st_id, st_info in AIR_STATIONS.items():
+        state = st_info.get("state", "National / Other")
+        lang = st_info.get("language", "General")
+        states_set.add(state)
+        languages_set.add(lang)
+        all_stations.append({
+            "id": st_id,
+            "title": st_info["title"],
+            "url": st_info["url"],
+            "state": state,
+            "language": lang,
+            "icon_text": st_info.get("icon_text", "AIR"),
+            "icon_color": st_info.get("icon_color", "#1b5e20"),
+            "is_hls": is_hls_url(st_info["url"]),
+        })
+
+    states_list = sorted(states_set)
+    languages_list = sorted(languages_set)
 
     html = """
     <!DOCTYPE html>
     <html>
     <head>
-        <title>Keypad Radio</title>
+        <title>All India Radio (Akashvani)</title>
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <style>
-            body { background: black; color: lime; font-family: monospace; text-align: center; margin: 0; padding: 5px; padding-bottom: 165px; }
-            h2 { font-size: 18px; margin: 8px 0 10px; color: #00ff00; }
-            .search-box { margin-bottom: 10px; padding: 0 5px; }
-            .search-box input { width: 92%; max-width: 450px; padding: 8px 12px; background: #111; color: yellow; border: 1px solid lime; border-radius: 4px; font-family: monospace; font-size: 13px; outline: none; }
-            .tab-nav { display: flex; justify-content: center; gap: 6px; margin-bottom: 12px; position: sticky; top: 0; background: black; padding: 5px 0; z-index: 100; }
-            .tab-btn { flex: 1; max-width: 140px; background: #111; color: lime; border: 1px solid lime; padding: 8px 4px; font-family: monospace; font-size: 12px; font-weight: bold; border-radius: 4px; cursor: pointer; }
-            .tab-btn.active { background: #00ff00; color: black; }
-            .random-bar { margin-bottom: 10px; display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
-            .random-btn { flex: 1; max-width: 310px; background: #002200; color: yellow; border: 1px solid yellow; padding: 9px; font-family: monospace; font-size: 13px; font-weight: bold; border-radius: 5px; cursor: pointer; }
-            .mode-btn { background: #111; color: lime; border: 1px solid lime; padding: 9px 10px; font-family: monospace; font-size: 12px; font-weight: bold; border-radius: 5px; cursor: pointer; }
-            .mode-btn.active { background: #ff9900; color: black; border-color: #ff9900; }
-            .tab-pane { display: none; }
-            .tab-pane.active { display: block; }
-            .station-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 8px; list-style: none; padding: 0; margin: 0; }
-            .station { background: #111; color: yellow; padding: 8px; border: 1px solid #0f0; border-radius: 6px; min-height: 75px; display: flex; flex-direction: column; justify-content: space-between; }
-            .station-title { color: yellow; font-size: 12px; font-weight: bold; margin-bottom: 5px; text-align: left; line-height: 1.2; word-break: break-word; }
-            .controls-group { display: flex; justify-content: space-between; gap: 5px; }
-            .list-button { flex-grow: 1; font-size: 12px; padding: 5px; text-decoration: none; border: 1px solid lime; border-radius: 4px; cursor: pointer; font-weight: bold; background: #003300; color: #fff; }
-            .vid-button { font-size: 12px; padding: 5px 8px; text-decoration: none; border: 1px solid yellow; border-radius: 4px; cursor: pointer; font-weight: bold; background: #332200; color: yellow; }
-            #player { position: fixed; bottom: 0; left: 0; width: 100%; background: #111; border-top: 2px solid lime; padding: 6px 0; z-index: 1000; }
-            video { width: 90%; max-height: 105px; background: #000; }
-            .info { font-size: 11px; color: #0f0; margin: 3px 0; }
-            .player-controls { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 3px 0; }
-            .player-controls button { background: #222; color: #fff; border: 1px solid lime; padding: 4px 8px; font-family: monospace; font-size: 12px; border-radius: 3px; cursor: pointer; }
-            .player-controls button.recording { background: #990000; border-color: #ff4444; color: yellow; font-weight: bold; }
+            * { box-sizing: border-box; }
+            body {
+                background: #000;
+                color: #00ff00;
+                font-family: monospace;
+                text-align: center;
+                margin: 0;
+                padding: 8px;
+                padding-bottom: 185px;
+            }
+            h2 {
+                font-size: 19px;
+                margin: 6px 0 6px;
+                color: #00ff00;
+                letter-spacing: 0.5px;
+            }
+            .count-badge {
+                font-size: 12px;
+                color: #ffff00;
+                margin-bottom: 10px;
+            }
+            .filters-bar {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 6px;
+                margin: 0 auto 10px;
+                max-width: 900px;
+            }
+            .filters-bar input,
+            .filters-bar select {
+                background: #111;
+                color: #ffff00;
+                border: 1px solid #00ff00;
+                border-radius: 4px;
+                padding: 7px 10px;
+                font-family: monospace;
+                font-size: 12px;
+                outline: none;
+            }
+            .filters-bar input { flex: 1 1 170px; min-width: 140px; }
+            .filters-bar select { flex: 1 1 125px; min-width: 115px; }
+            .action-bar {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 6px;
+                margin-bottom: 10px;
+            }
+            .action-btn {
+                background: #111;
+                color: #00ff00;
+                border: 1px solid #00ff00;
+                padding: 7px 11px;
+                font-family: monospace;
+                font-size: 12px;
+                font-weight: bold;
+                border-radius: 4px;
+                cursor: pointer;
+            }
+            .action-btn.random {
+                background: #002200;
+                color: #ffff00;
+                border-color: #ffff00;
+            }
+            .action-btn.active {
+                background: #ff9900;
+                color: #000;
+                border-color: #ff9900;
+            }
+            .scroll-wrapper {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                max-width: 100%;
+                margin: 0 auto 10px;
+            }
+            .scroll-arrow {
+                background: #111;
+                color: #ffff00;
+                border: 1px solid #00ff00;
+                border-radius: 6px;
+                width: 32px;
+                height: 220px;
+                font-size: 18px;
+                font-weight: bold;
+                cursor: pointer;
+                flex-shrink: 0;
+            }
+            .scroll-arrow:hover {
+                background: #003300;
+            }
+            /* Horizontal Scrollable 2-Row Icon Grid */
+            .icon-grid {
+                display: grid;
+                grid-auto-flow: column;
+                grid-template-rows: repeat(2, 1fr);
+                grid-auto-columns: 112px;
+                gap: 10px;
+                overflow-x: auto;
+                overflow-y: hidden;
+                scroll-behavior: smooth;
+                padding: 8px 6px 14px;
+                flex: 1;
+                -webkit-overflow-scrolling: touch;
+            }
+            .icon-grid::-webkit-scrollbar {
+                height: 8px;
+            }
+            .icon-grid::-webkit-scrollbar-track {
+                background: #111;
+            }
+            .icon-grid::-webkit-scrollbar-thumb {
+                background: #00aa00;
+                border-radius: 4px;
+            }
+            .icon-tile {
+                background: #111;
+                border: 1px solid #00aa00;
+                border-radius: 10px;
+                padding: 8px 6px;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: space-between;
+                cursor: pointer;
+                user-select: none;
+                transition: border-color 0.15s, background 0.15s;
+            }
+            .icon-tile:hover {
+                border-color: #ffff00;
+                background: #191919;
+            }
+            .icon-tile.playing {
+                border: 2px solid #ffff00;
+                background: #002a00;
+            }
+            .radio-badge {
+                width: 50px;
+                height: 50px;
+                border-radius: 50%;
+                border: 2px solid #00ff00;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                color: #fff;
+                font-size: 14px;
+                font-weight: bold;
+                letter-spacing: 0.5px;
+                margin-bottom: 6px;
+                position: relative;
+            }
+            .icon-tile.playing .radio-badge {
+                border-color: #ffff00;
+                box-shadow: 0 0 8px #ffff00;
+            }
+            .tile-title {
+                color: #ffff00;
+                font-size: 11px;
+                font-weight: bold;
+                line-height: 1.2;
+                text-align: center;
+                max-width: 100%;
+                overflow: hidden;
+                display: -webkit-box;
+                -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical;
+                margin-bottom: 3px;
+            }
+            .tile-meta {
+                color: #00dd00;
+                font-size: 9px;
+                line-height: 1.15;
+                text-align: center;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                max-width: 100%;
+            }
+            #player {
+                position: fixed;
+                bottom: 0;
+                left: 0;
+                width: 100%;
+                background: #111;
+                border-top: 2px solid #00ff00;
+                padding: 6px 4px;
+                z-index: 1000;
+            }
+            video {
+                width: 92%;
+                max-width: 480px;
+                max-height: 92px;
+                background: #000;
+            }
+            .info {
+                font-size: 11px;
+                color: #00ff00;
+                margin: 3px 0;
+            }
+            .player-controls {
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 6px;
+                margin: 4px 0;
+            }
+            .player-controls button {
+                background: #222;
+                color: #fff;
+                border: 1px solid #00ff00;
+                padding: 4px 9px;
+                font-family: monospace;
+                font-size: 12px;
+                border-radius: 3px;
+                cursor: pointer;
+            }
+            .player-controls button.recording {
+                background: #990000;
+                border-color: #ff4444;
+                color: #ffff00;
+                font-weight: bold;
+            }
         </style>
     </head>
     <body>
-        <h2>Web &amp; Radio Player</h2>
+        <h2>All India Radio &mdash; Akashvani</h2>
+        <div class="count-badge" id="stationCount">Showing {{ all_stations|length }} of {{ all_stations|length }} stations</div>
 
-        <div class="search-box">
-            <input type="text" id="searchInput" placeholder="Search station..." oninput="filterStations()">
+        <div class="filters-bar">
+            <input type="text" id="searchInput" placeholder="Search AIR station..." oninput="applyFilters()">
+            <select id="stateFilter" onchange="applyFilters()">
+                <option value="">All States</option>
+                {% for st in states_list %}
+                    <option value="{{ st }}">{{ st }}</option>
+                {% endfor %}
+            </select>
+            <select id="languageFilter" onchange="applyFilters()">
+                <option value="">All Languages</option>
+                {% for lg in languages_list %}
+                    <option value="{{ lg }}">{{ lg }}</option>
+                {% endfor %}
+            </select>
         </div>
 
-        <div class="tab-nav">
-            <button id="btn-air" class="tab-btn active" onclick="switchTab('air')">AIR ({{ categories.air|length }})</button>
-            <button id="btn-tv" class="tab-btn" onclick="switchTab('tv')">TV Streams ({{ categories.tv|length }})</button>
-            <button id="btn-others" class="tab-btn" onclick="switchTab('others')">Others ({{ categories.others|length }})</button>
+        <div class="action-bar">
+            <button class="action-btn random" onclick="playRandom()">Random [0]</button>
+            <button class="action-btn" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto-Play: ON</button>
+            <button class="action-btn" id="modeBtn" onclick="toggleNokiaMode()">Nokia Vid: OFF</button>
+            <button class="action-btn" onclick="resetFilters()">Reset</button>
         </div>
 
-        {% for tab_key, label in [('air', 'Random AIR Station'), ('tv', 'Random TV Stream'), ('others', 'Random Other Station')] %}
-        <div id="tab-{{ tab_key }}" class="tab-pane {% if tab_key == 'air' %}active{% endif %}">
-            <div class="random-bar">
-                <button class="random-btn" onclick="playRandom('{{ tab_key }}')">{{ label }} [0]</button>
-                <button class="mode-btn" id="modeBtn-{{ tab_key }}" onclick="toggleNokiaMode()">Nokia Vid: OFF</button>
-            </div>
-            <div class="station-grid">
-                {% for id, item in categories[tab_key].items() %}
-                    <div class="station" data-title="{{ item.title }}">
-                        <div class="station-title">{{ loop.index }}. {{ item.title }}</div>
-                        <div class="controls-group">
-                            <a href="javascript:void(0)" onclick="play('{{ id }}', false)" class="list-button">Play</a>
-                            {% if tab_key == 'others' %}
-                                <a href="javascript:void(0)" onclick="play('{{ id }}', true)" class="vid-button">Vid</a>
-                            {% endif %}
+        <div class="scroll-wrapper">
+            <button class="scroll-arrow" onclick="scrollGrid(-360)" aria-label="Scroll Left">&lt;</button>
+            <div class="icon-grid" id="stationGrid">
+                {% for s in all_stations %}
+                    <div class="icon-tile"
+                         id="tile-{{ s.id }}"
+                         data-id="{{ s.id }}"
+                         data-title="{{ s.title }}"
+                         data-state="{{ s.state }}"
+                         data-language="{{ s.language }}"
+                         onclick="play('{{ s.id }}', nokiaVidMode)"
+                         title="{{ s.title }} ({{ s.state }} | {{ s.language }})">
+                        <div class="radio-badge" style="background: {{ s.icon_color }};">
+                            {{ s.icon_text }}
                         </div>
+                        <div class="tile-title">{{ s.title }}</div>
+                        <div class="tile-meta">{{ s.language }}</div>
                     </div>
                 {% endfor %}
             </div>
+            <button class="scroll-arrow" onclick="scrollGrid(360)" aria-label="Scroll Right">&gt;</button>
         </div>
-        {% endfor %}
 
         <div id="player" style="display:none;">
             <div class="info" id="nowPlaying"></div>
             <video id="media" controls autoplay playsinline></video>
             <div class="player-controls">
+                <button onclick="stepStation(-1)">Prev [2]</button>
+                <button onclick="stepStation(1)">Next [8]</button>
                 <button onclick="toggleRecord()" id="recordButton">Rec [*]</button>
                 <button onclick="copyUrl()" id="playerCopyButton">Copy</button>
             </div>
-            <div class="info">0=Random | *=Rec | 2=Prev 5=Pause 8=Next #=Back</div>
+            <div class="info">0=Random | *=Rec | 2/Left=Prev 5=Pause 8/Right=Next #=Hide</div>
         </div>
 
         <script>
             const allStations = {{ all_stations|tojson }};
-            const stationsByCategory = {
-                air: allStations.filter(s => s.category === 'air'),
-                tv: allStations.filter(s => s.category === 'tv'),
-                others: allStations.filter(s => s.category === 'others')
-            };
-            let activeTab = 'air';
-            let current = -1;
+            let filteredStations = allStations.slice();
+            let currentId = null;
+            let autoPlayEnabled = true;
             let nokiaVidMode = false;
             let currentForceVideo = false;
+            let activeRecId = null;
+
             const media = document.getElementById("media");
             const player = document.getElementById("player");
             const now = document.getElementById("nowPlaying");
             const playerCopyBtn = document.getElementById("playerCopyButton");
             const recordBtn = document.getElementById("recordButton");
-            let activeRecId = null;
+            const grid = document.getElementById("stationGrid");
+            const countEl = document.getElementById("stationCount");
+            const autoPlayBtn = document.getElementById("autoPlayBtn");
+            const modeBtn = document.getElementById("modeBtn");
+
+            function updateAutoPlayBtn() {
+                autoPlayBtn.textContent = autoPlayEnabled ? "Auto-Play: ON" : "Auto-Play: OFF";
+                autoPlayBtn.classList.toggle("active", autoPlayEnabled);
+            }
+
+            function toggleAutoPlay() {
+                autoPlayEnabled = !autoPlayEnabled;
+                updateAutoPlayBtn();
+                if (autoPlayEnabled && !currentId && filteredStations.length > 0) {
+                    play(filteredStations[0].id, nokiaVidMode);
+                }
+            }
+
+            function toggleNokiaMode() {
+                nokiaVidMode = !nokiaVidMode;
+                modeBtn.textContent = nokiaVidMode ? "Nokia Vid: ON" : "Nokia Vid: OFF";
+                modeBtn.classList.toggle("active", nokiaVidMode);
+                if (currentId) {
+                    play(currentId, nokiaVidMode);
+                }
+            }
 
             function getPlaybackUrl(st, forceVideo) {
-                if (forceVideo || (nokiaVidMode && st.category === 'others')) {
+                if (forceVideo || nokiaVidMode) {
                     return "/stream-vid/" + encodeURIComponent(st.id);
                 }
                 return st.is_hls ? st.url : ("/stream/" + encodeURIComponent(st.id));
             }
 
-            function toggleNokiaMode() {
-                nokiaVidMode = !nokiaVidMode;
-                document.querySelectorAll('.mode-btn').forEach(btn => {
-                    btn.textContent = nokiaVidMode ? "Nokia Vid: ON" : "Nokia Vid: OFF";
-                    btn.classList.toggle("active", nokiaVidMode);
+            function scrollGrid(amount) {
+                grid.scrollLeft += amount;
+            }
+
+            function applyFilters() {
+                const q = document.getElementById("searchInput").value.toLowerCase().trim();
+                const stFilter = document.getElementById("stateFilter").value;
+                const lgFilter = document.getElementById("languageFilter").value;
+
+                filteredStations = [];
+                grid.querySelectorAll(".icon-tile").forEach(tile => {
+                    const id = tile.getAttribute("data-id");
+                    const title = (tile.getAttribute("data-title") || "").toLowerCase();
+                    const state = tile.getAttribute("data-state") || "";
+                    const lang = tile.getAttribute("data-language") || "";
+
+                    const matchQ = !q || title.includes(q) || state.toLowerCase().includes(q) || lang.toLowerCase().includes(q);
+                    const matchState = !stFilter || state === stFilter;
+                    const matchLang = !lgFilter || lang === lgFilter;
+
+                    if (matchQ && matchState && matchLang) {
+                        tile.style.display = "flex";
+                        const found = allStations.find(s => s.id === id);
+                        if (found) filteredStations.push(found);
+                    } else {
+                        tile.style.display = "none";
+                    }
                 });
-                if (current !== -1) {
-                    play(allStations[current].id, nokiaVidMode && allStations[current].category === 'others');
+
+                countEl.textContent = `Showing ${filteredStations.length} of ${allStations.length} stations`;
+                grid.scrollLeft = 0;
+
+                if (autoPlayEnabled && filteredStations.length > 0 && !filteredStations.some(s => s.id === currentId)) {
+                    play(filteredStations[0].id, nokiaVidMode);
                 }
             }
 
-            function switchTab(tabKey) {
-                activeTab = tabKey;
-                document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-                document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
-                const btn = document.getElementById('btn-' + tabKey);
-                const pane = document.getElementById('tab-' + tabKey);
-                if (btn && pane) {
-                    btn.classList.add('active');
-                    pane.classList.add('active');
-                    filterStations();
-                }
+            function resetFilters() {
+                document.getElementById("searchInput").value = "";
+                document.getElementById("stateFilter").value = "";
+                document.getElementById("languageFilter").value = "";
+                applyFilters();
             }
 
-            function filterStations() {
-                const q = document.getElementById('searchInput').value.toLowerCase().trim();
-                const activePane = document.querySelector('.tab-pane.active');
-                if (!activePane) return;
-                activePane.querySelectorAll('.station').forEach(card => {
-                    const title = card.getAttribute('data-title') || card.innerText;
-                    card.style.display = title.toLowerCase().includes(q) ? 'flex' : 'none';
-                });
+            function highlightTile(id) {
+                grid.querySelectorAll(".icon-tile").forEach(t => t.classList.remove("playing"));
+                const tile = document.getElementById("tile-" + id);
+                if (tile) {
+                    tile.classList.add("playing");
+                    tile.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+                }
             }
 
             function play(id, forceVideo = false) {
                 if (activeRecId) stopRecording();
-                current = allStations.findIndex(s => s.id === id);
-                if (current === -1) return;
-                const st = allStations[current];
-                currentForceVideo = !!forceVideo || (nokiaVidMode && st.category === 'others');
+                const st = allStations.find(s => s.id === id);
+                if (!st) return;
+
+                currentId = st.id;
+                currentForceVideo = !!forceVideo || nokiaVidMode;
                 media.src = getPlaybackUrl(st, currentForceVideo);
                 media.play().catch(() => {});
                 const tag = currentForceVideo ? "[VID] " : (st.is_hls ? "[HLS] " : "[MP3] ");
-                now.textContent = tag + st.title.toUpperCase();
+                now.textContent = `${tag}${st.title.toUpperCase()} (${st.state} | ${st.language})`;
                 player.style.display = "block";
                 playerCopyBtn.textContent = "Copy";
+                highlightTile(st.id);
             }
 
-            function playRandom(catKey) {
-                const pool = stationsByCategory[catKey || activeTab || 'air'] || [];
+            function playRandom() {
+                const pool = filteredStations.length ? filteredStations : allStations;
                 if (!pool.length) return;
                 let idx = Math.floor(Math.random() * pool.length);
-                if (pool.length > 1 && current !== -1 && pool[idx].id === allStations[current].id) {
+                if (pool.length > 1 && pool[idx].id === currentId) {
                     idx = (idx + 1) % pool.length;
                 }
-                const st = pool[idx];
-                play(st.id, nokiaVidMode && st.category === 'others');
+                play(pool[idx].id, nokiaVidMode);
             }
 
             function stepStation(delta) {
-                if (!allStations.length) return;
-                current = current === -1 ? 0 : (current + delta + allStations.length) % allStations.length;
-                const st = allStations[current];
-                play(st.id, nokiaVidMode && st.category === 'others');
+                const pool = filteredStations.length ? filteredStations : allStations;
+                if (!pool.length) return;
+                let idx = pool.findIndex(s => s.id === currentId);
+                idx = idx === -1 ? 0 : (idx + delta + pool.length) % pool.length;
+                play(pool[idx].id, nokiaVidMode);
             }
 
             function toggleRecord() {
-                if (current === -1) return;
+                if (!currentId) return;
                 activeRecId ? stopRecording() : startRecording();
             }
 
             function startRecording() {
-                if (current === -1 || activeRecId) return;
-                const st = allStations[current];
+                if (!currentId || activeRecId) return;
                 const xhr = new XMLHttpRequest();
-                xhr.open("GET", "/record/start/" + encodeURIComponent(st.id), true);
+                xhr.open("GET", "/record/start/" + encodeURIComponent(currentId), true);
                 xhr.onload = function () {
                     if (xhr.status === 200) {
                         const data = JSON.parse(xhr.responseText);
@@ -675,27 +971,39 @@ def index():
             }
 
             function copyUrl() {
-                if (current === -1) return;
-                const fullUrl = new URL(getPlaybackUrl(allStations[current], currentForceVideo), window.location.origin).href;
+                if (!currentId) return;
+                const st = allStations.find(s => s.id === currentId);
+                if (!st) return;
+                const fullUrl = new URL(getPlaybackUrl(st, currentForceVideo), window.location.origin).href;
                 if (navigator.clipboard) navigator.clipboard.writeText(fullUrl).catch(() => {});
                 playerCopyBtn.textContent = "Copied";
             }
 
             document.addEventListener("keydown", function (e) {
-                if (document.activeElement && document.activeElement.tagName === "INPUT") return;
-                if (e.key === "0") playRandom(activeTab);
+                if (document.activeElement && ["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+                if (e.key === "0") playRandom();
                 else if (e.key === "*") toggleRecord();
-                else if (e.key === "2") stepStation(-1);
-                else if (e.key === "8") stepStation(1);
+                else if (e.key === "2" || e.key === "ArrowLeft") stepStation(-1);
+                else if (e.key === "8" || e.key === "ArrowRight") stepStation(1);
                 else if (e.key === "5") media.paused ? media.play().catch(() => {}) : media.pause();
                 else if (e.key === "#") player.style.display = "none";
             });
+
+            updateAutoPlayBtn();
+            if (autoPlayEnabled && filteredStations.length > 0) {
+                play(filteredStations[0].id, nokiaVidMode);
+            }
         </script>
     </body>
     </html>
     """
-    return render_template_string(html, categories=STATION_CATEGORIES, all_stations=all_stations)
+    return render_template_string(
+        html,
+        all_stations=all_stations,
+        states_list=states_list,
+        languages_list=languages_list,
+    )
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+    app.run(host="0.0.0.0", port=5000, debug=False)
