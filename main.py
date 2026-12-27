@@ -10,7 +10,6 @@ import uuid
 import hashlib
 from flask import Flask, Response, render_template_string, url_for, send_from_directory, jsonify
 
-# Mock subprocess fallback if required
 if __name__ != "__main__":
     class MockProcess:
         def __init__(self): pass
@@ -30,19 +29,19 @@ if __name__ != "__main__":
 
 app = Flask(__name__)
 
-# Server-side recording storage & safety limits
 RECORDINGS_DIR = "/tmp/radio_recordings"
 os.makedirs(RECORDINGS_DIR, exist_ok=True)
 MAX_RECORD_BYTES = 50 * 1024 * 1024
 MAX_FILE_AGE_SECONDS = 3600 * 2
-MAX_CONCURRENT_STREAMS = int(os.environ.get("MAX_CONCURRENT_STREAMS", "6"))
-MAX_CONCURRENT_VID_STREAMS = int(os.environ.get("MAX_CONCURRENT_VID_STREAMS", "2"))
+MAX_CONCURRENT_STREAMS = int(os.environ.get("MAX_CONCURRENT_STREAMS", "3"))
+MAX_CONCURRENT_VID_STREAMS = int(os.environ.get("MAX_CONCURRENT_VID_STREAMS", "1"))
 
 stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_STREAMS)
 vid_stream_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_VID_STREAMS)
 
 active_recordings = {}
 recordings_lock = threading.Lock()
+sync_lock = threading.Lock()
 
 AIR_STATIONS = {}
 RADIO_STATIONS = {}
@@ -158,7 +157,7 @@ def fetch_all_akashvani_stations():
                 url,
                 headers={"User-Agent": "Mozilla/5.0 (Flask AIR Radio Player)"}
             )
-            with urllib.request.urlopen(req, timeout=8) as response:
+            with urllib.request.urlopen(req, timeout=6) as response:
                 if response.status == 200:
                     data = json.loads(response.read().decode("utf-8"))
                     extracted = []
@@ -178,21 +177,13 @@ def fetch_all_akashvani_stations():
                         for k, v in data.items():
                             if isinstance(v, str):
                                 name = k.strip()
-                                extracted.append({
-                                    "title": name,
-                                    "url": v.strip(),
-                                    "state": infer_state(name),
-                                })
+                                extracted.append({"title": name, "url": v.strip(), "state": infer_state(name)})
                             elif isinstance(v, dict):
                                 name = (v.get("channel_name") or v.get("name") or k).strip()
                                 stream = (v.get("stream_url") or v.get("url") or v.get("stream") or "").strip()
                                 state = v.get("state") or v.get("region") or ""
                                 if stream:
-                                    extracted.append({
-                                        "title": name,
-                                        "url": stream,
-                                        "state": infer_state(name, str(state)),
-                                    })
+                                    extracted.append({"title": name, "url": stream, "state": infer_state(name, str(state))})
                     return extracted
         except Exception as err:
             print(f"Note: Failed fetching from {url}: {err}")
@@ -200,31 +191,28 @@ def fetch_all_akashvani_stations():
 
 
 def update_all_akashvani():
-    stations = fetch_all_akashvani_stations()
-    if not stations:
-        print("Note: Could not fetch Akashvani stations from codito repo.")
-        return
-
-    new_air_stations = {}
-    for item in stations:
-        slug_base = make_slug(item["title"])
-        slug = slug_base
-        count = 1
-        while slug in new_air_stations:
-            count += 1
-            slug = f"{slug_base}_{count}"
-        new_air_stations[slug] = {
-            "title": item["title"],
-            "url": item["url"],
-            "state": item["state"],
-            "icon_text": make_icon_text(item["title"]),
-            "icon_color": make_icon_color(item["state"] + item["title"]),
-        }
-
-    AIR_STATIONS.clear()
-    AIR_STATIONS.update(new_air_stations)
-    sync_radio_stations()
-    print(f"Loaded {len(AIR_STATIONS)} All India Radio stations from GitHub.")
+    with sync_lock:
+        stations = fetch_all_akashvani_stations()
+        if not stations:
+            return
+        new_air_stations = {}
+        for item in stations:
+            slug_base = make_slug(item["title"])
+            slug = slug_base
+            count = 1
+            while slug in new_air_stations:
+                count += 1
+                slug = f"{slug_base}_{count}"
+            new_air_stations[slug] = {
+                "title": item["title"],
+                "url": item["url"],
+                "state": item["state"],
+                "icon_text": make_icon_text(item["title"]),
+                "icon_color": make_icon_color(item["state"] + item["title"]),
+            }
+        AIR_STATIONS.clear()
+        AIR_STATIONS.update(new_air_stations)
+        sync_radio_stations()
 
 
 def schedule_periodic_updates(interval_hours=12):
@@ -243,17 +231,13 @@ schedule_periodic_updates(interval_hours=12)
 
 
 def generate_stream(url, stop_event=None):
-    acquired = stream_semaphore.acquire(timeout=5)
-    if not acquired:
-        return
-
     def build_command(is_amagi):
         base = [
             "ffmpeg",
             "-loglevel", "error",
             "-reconnect", "1",
             "-reconnect_streamed", "1",
-            "-reconnect_delay_max", "10",
+            "-reconnect_delay_max", "5",
         ]
         if is_amagi:
             base += [
@@ -301,11 +285,11 @@ def generate_stream(url, stop_event=None):
     is_amagi = "amagi.tv" in (url or "")
     try:
         retries = 0
-        while retries < 6:
+        while retries < 3:
             if stop_event and stop_event.is_set():
                 break
+            got_data = False
             try:
-                got_data = False
                 for chunk in run_ffmpeg(build_command(is_amagi)):
                     if stop_event and stop_event.is_set():
                         break
@@ -317,12 +301,11 @@ def generate_stream(url, stop_event=None):
                             break
                         got_data = True
                         yield chunk
-                if got_data:
-                    retries = 0
-                else:
-                    retries += 1
             except Exception as e:
                 print("FFmpeg error:", e)
+            if got_data:
+                retries = 0
+            else:
                 retries += 1
             if stop_event and stop_event.is_set():
                 break
@@ -336,11 +319,19 @@ def health():
     return jsonify({"status": "ok", "stations": len(AIR_STATIONS)})
 
 
+@app.route("/refresh")
+def refresh_stations():
+    threading.Thread(target=update_all_akashvani, daemon=True).start()
+    return jsonify({"status": "refreshing", "stations": len(AIR_STATIONS)})
+
+
 @app.route("/stream/<station_name>")
 def stream_station(station_name):
     url = RADIO_STATIONS.get(station_name)
     if not url:
         return "Station not found", 404
+    if not stream_semaphore.acquire(timeout=1):
+        return "Stream busy, try again", 503
     return Response(
         generate_stream(url),
         mimetype="audio/mpeg",
@@ -357,11 +348,10 @@ def stream_video_radio(station_name):
     url = RADIO_STATIONS.get(station_name)
     if not url:
         return "Station not found", 404
+    if not vid_stream_semaphore.acquire(timeout=1):
+        return "Video stream busy, toggle Vid OFF", 503
 
     def generate_av():
-        acquired = vid_stream_semaphore.acquire(timeout=3)
-        if not acquired:
-            return
         cmd = [
             "ffmpeg",
             "-loglevel", "error",
@@ -370,7 +360,7 @@ def stream_video_radio(station_name):
             "-i", "color=c=black:s=160x120:r=5",
             "-reconnect", "1",
             "-reconnect_streamed", "1",
-            "-reconnect_delay_max", "10",
+            "-reconnect_delay_max", "5",
             "-i", url,
             "-map", "0:v:0",
             "-map", "1:a:0?",
@@ -431,6 +421,8 @@ def start_record_route(station_name):
     url = RADIO_STATIONS.get(station_name)
     if not url:
         return jsonify({"error": "Station not found"}), 404
+    if not stream_semaphore.acquire(timeout=1):
+        return jsonify({"error": "Stream busy"}), 503
 
     cleanup_old_recordings()
     st_title = AIR_STATIONS.get(station_name, {}).get("title", station_name)
@@ -657,9 +649,7 @@ def index():
             function toggleAutoPlay() {
                 autoPlayEnabled = !autoPlayEnabled;
                 updateAutoPlayBtn();
-                if (autoPlayEnabled && filteredStations.length > 0) {
-                    playByIndex(viewIndex, nokiaVidMode);
-                }
+                if (autoPlayEnabled && filteredStations.length > 0) playByIndex(viewIndex, nokiaVidMode);
             }
 
             function toggleNokiaMode() {
@@ -673,16 +663,13 @@ def index():
             }
 
             function getPlaybackUrl(st, forceVideo) {
-                if (forceVideo || nokiaVidMode) {
-                    return "/stream-vid/" + encodeURIComponent(st.id);
-                }
+                if (forceVideo || nokiaVidMode) return "/stream-vid/" + encodeURIComponent(st.id);
                 return st.is_hls ? st.url : ("/stream/" + encodeURIComponent(st.id));
             }
 
             function applyFilters() {
                 const q = (document.getElementById("searchInput").value || "").toLowerCase().trim();
                 const stFilter = document.getElementById("stateFilter").value;
-
                 filteredStations = [];
                 for (let i = 0; i < allStations.length; i++) {
                     const st = allStations[i];
@@ -690,12 +677,9 @@ def index():
                     const matchState = !stFilter || st.state === stFilter;
                     if (matchQ && matchState) filteredStations.push(st);
                 }
-
                 viewIndex = 0;
                 renderSpotlight();
-                if (autoPlayEnabled && filteredStations.length > 0) {
-                    playByIndex(0, nokiaVidMode);
-                }
+                if (autoPlayEnabled && filteredStations.length > 0) playByIndex(0, nokiaVidMode);
             }
 
             function resetFilters() {
@@ -733,9 +717,7 @@ def index():
             function playRandom() {
                 if (!filteredStations.length) return;
                 let idx = Math.floor(Math.random() * filteredStations.length);
-                if (filteredStations.length > 1 && idx === viewIndex) {
-                    idx = (idx + 1) % filteredStations.length;
-                }
+                if (filteredStations.length > 1 && idx === viewIndex) idx = (idx + 1) % filteredStations.length;
                 playByIndex(idx, nokiaVidMode);
             }
 
@@ -743,9 +725,7 @@ def index():
                 if (!filteredStations.length) return;
                 viewIndex = (viewIndex + delta + filteredStations.length) % filteredStations.length;
                 renderSpotlight();
-                if (autoPlayEnabled || playingId) {
-                    playStation(filteredStations[viewIndex], nokiaVidMode);
-                }
+                if (autoPlayEnabled || playingId) playStation(filteredStations[viewIndex], nokiaVidMode);
             }
 
             function toggleRecord() {
@@ -790,9 +770,7 @@ def index():
                 const st = allStations.find(s => s.id === playingId);
                 if (!st) return;
                 const fullUrl = new URL(getPlaybackUrl(st, currentForceVideo), window.location.origin).href;
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(fullUrl).catch(function(){});
-                }
+                if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(fullUrl).catch(function(){});
                 playerCopyBtn.textContent = "Copied";
             }
 
@@ -814,11 +792,7 @@ def index():
     </body>
     </html>
     """
-    return render_template_string(
-        html,
-        all_stations=all_stations,
-        states_list=states_list,
-    )
+    return render_template_string(html, all_stations=all_stations, states_list=states_list)
 
 
 if __name__ == "__main__":
