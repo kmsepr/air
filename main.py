@@ -560,7 +560,6 @@ def index():
             .action-btn { background: #111; color: #00ff00; border: 1px solid #00ff00; padding: 5px 8px; font-family: monospace; font-size: 11px; font-weight: bold; border-radius: 4px; cursor: pointer; }
             .action-btn.random { background: #002200; color: #ffff00; border-color: #ffff00; }
             .action-btn.active { background: #ff9900; color: #000; border-color: #ff9900; }
-            /* Single-tile spotlight carousel for small/keypad screens */
             .spotlight-wrap {
                 display: flex;
                 align-items: center;
@@ -659,7 +658,7 @@ def index():
 
         <div class="action-bar">
             <button class="action-btn random" onclick="playRandom()">Rand [0]</button>
-            <button class="action-btn" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto: OFF</button>
+            <button class="action-btn active" id="autoPlayBtn" onclick="toggleAutoPlay()">Auto: ON</button>
             <button class="action-btn active" id="modeBtn" onclick="toggleNokiaMode()">Vid: ON</button>
             <button class="action-btn" onclick="resetFilters()">Reset</button>
         </div>
@@ -692,7 +691,7 @@ def index():
             let filteredStations = allStations.slice();
             let viewIndex = 0;
             let playingId = null;
-            let autoPlayEnabled = false;
+            let autoPlayEnabled = true;
             let nokiaVidMode = true;
             let currentForceVideo = true;
             let activeRecId = null;
@@ -898,6 +897,9 @@ def index():
             updateAutoPlayBtn();
             updateModeBtn();
             renderSpotlight();
+            if (autoPlayEnabled && filteredStations.length > 0) {
+                playByIndex(0, nokiaVidMode);
+            }
         </script>
     </body>
     </html>
